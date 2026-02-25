@@ -16,7 +16,7 @@ This wiki is written for developers who are new to the codebase. It explains not
 | [Properties](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Properties) | Every user-facing property, what it controls, and which callbacks it triggers |
 | [Operators](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Operators) | Every operator: what it does, when it is available, and how it works |
 | [Panel UI](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Panel-UI) | How the sidebar panel is built and how it responds to add-on state |
-| [Updater](Updater.txt) | The background update checker, download system, and one-shot startup installer |
+| [Updater](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Updater) | The background update checker, download system, and one-shot startup installer |
 
 ---
 
