@@ -10,7 +10,7 @@ This wiki is written for developers who are new to the codebase. It explains not
 
 | Page | What it covers |
 |------|----------------|
-| [Architecture] | How the modules fit together, data flow, key data structures |
+| [Architecture](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Architecture) | How the modules fit together, data flow, key data structures |
 | [Fitting Pipeline](Fitting-Pipeline.txt) | Step-by-step walkthrough of the core fit algorithm |
 | [Live Preview](Live-Preview.txt) | How slider changes update the mesh in real time without re-running the full fit |
 | [Properties](Properties.txt) | Every user-facing property, what it controls, and which callbacks it triggers |
