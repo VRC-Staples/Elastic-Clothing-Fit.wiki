@@ -14,7 +14,7 @@ This wiki is written for developers who are new to the codebase. It explains not
 | [Fitting Pipeline](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Fitting-Pipeline) | Step-by-step walkthrough of the core fit algorithm |
 | [Live Preview](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Live-Preview) | How slider changes update the mesh in real time without re-running the full fit |
 | [Properties](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Properties) | Every user-facing property, what it controls, and which callbacks it triggers |
-| [Operators](Operators.txt) | Every operator: what it does, when it is available, and how it works |
+| [Operators](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Operators) | Every operator: what it does, when it is available, and how it works |
 | [Panel UI](Panel-UI.txt) | How the sidebar panel is built and how it responds to add-on state |
 | [Updater](Updater.txt) | The background update checker, download system, and one-shot startup installer |
 
