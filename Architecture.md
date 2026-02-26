@@ -33,7 +33,7 @@ state.py
  └── (no internal imports - only standard library: math, mathutils)
 
 updater.py
- └── imports state.py        (reads EFIT_PREFIX indirectly via __package__)
+ └── imports state.py        (import present; no state attributes currently referenced)
 ```
 
 **Rule of thumb:** `state.py` and `updater.py` are at the bottom of the dependency tree. Nothing they import from the package would create a circular import. Everything else flows upward.
@@ -118,9 +118,10 @@ state._efit_cache = {
     'cloth_body_normals':   dict,           # { vertex_index: Vector } - nearest body normal per vertex
     'original_offset':      float,          # The offset value baked into cloth_displacements
     'offset_group_weights': dict,           # { group_name: { vertex_index: weight } }
-    'kd_follow':            KDTree or None, # Lazily built; cached after first preview update
 }
 ```
+
+`'kd_follow'` is **not** in the initial dict. `preview.py` adds it lazily on the first preview update (`c['kd_follow'] = kd_follow`) and reuses it on subsequent updates. `c.get('kd_follow')` returns `None` until then.
 
 **Why a flat dict instead of a class?**
 Blender operators don't persist state between calls - every `execute()` is stateless. A module-level dict is the standard Blender pattern for holding data that needs to live between operator calls.
