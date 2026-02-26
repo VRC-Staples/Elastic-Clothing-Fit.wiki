@@ -235,7 +235,7 @@ Takes `index: IntProperty()`, removes the row, then if a preview is active, call
 
 **Poll:** Disabled during an active preview (to avoid starting a network request mid-fit).
 
-**What it does:** Calls `updater.check_for_update()`, which spawns a background thread that queries the GitHub releases API. The panel re-renders as the status changes. See [Updater](Updater.txt).
+**What it does:** Calls `updater.check_for_update()`, which spawns a background thread that queries the GitHub releases API. The panel re-renders as the status changes. See [Updater](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Updater).
 
 ---
 
