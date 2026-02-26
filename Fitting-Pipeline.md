@@ -74,11 +74,15 @@ current_tris  = sum(max(0, len(f.vertices) - 2) for f in proxy.data.polygons)
 subdiv_levels = _calc_subdivisions(current_tris, p.proxy_triangles)
 ```
 
-`_calc_subdivisions()` in `state.py` calculates how many levels of Catmull-Clark subdivision are needed to reach the target triangle count:
+`_calc_subdivisions()` in `state.py` calculates how many levels of subdivision are needed to reach the target triangle count:
 
 ```python
 def _calc_subdivisions(current_tris, target_tris):
-    ratio  = target_tris / current_tris
+    if current_tris <= 0:
+        return 1
+    ratio = target_tris / current_tris
+    if ratio <= 1:
+        return 0          # mesh already meets or exceeds the target - no subdivision needed
     levels = math.log(ratio) / math.log(4)  # each level multiplies tris by ~4
     return max(1, round(levels))
 ```
@@ -119,6 +123,8 @@ This is the change-of-base rule for logarithms: log base 4 of x equals ln(x) / l
 
 A polygon with N vertices can be split into N - 2 triangles (a triangle has 1, a quad has 2, a pentagon has 3, etc.). The `max(0, ...)` is a safety guard - no polygon should have fewer than 3 vertices, but it prevents a negative triangle count if the mesh data is somehow malformed.
 
+The modifier uses `subdivision_type = 'SIMPLE'` (not Catmull-Clark). Simple subdivision splits each polygon into four without any surface smoothing, so the proxy vertices stay exactly on the original surface. Catmull-Clark would round corners and shift positions, which would corrupt the displacement transfer in Step 6.
+
 After subdivision, `bpy.ops.object.modifier_apply` is used to bake the subdivision into real geometry.
 
 ---
@@ -150,24 +156,40 @@ for vi in range(len(cloth.data.vertices)):
         fitted_indices.append(vi)
 ```
 
-`vertex_groups.weight(vi)` raises `RuntimeError` if the vertex is not in the group (Blender's quirky API). The try/except treats absent vertices as weight 0 (not preserved).
+**Why RuntimeError?**
+
+Blender's `VertexGroup.weight(vertex_index)` does not return `None` or `0.0` when a vertex is not assigned to a group. It raises `RuntimeError: Vertex not in group`. There is no "check membership first" method in the API - the only way to test whether a vertex belongs to a group is to call `weight()` and catch the exception. This is intentional control flow, not error recovery. Every vertex that is not in the preserve group lands in `fitted_indices` via the `w = 0.0` fallback in the except block.
 
 ### Exclusive Vertex Group Fit mode
 
 ```python
 fitted_set = set()
 for eg in p.exclusive_groups:
+    if not eg.group_name:
+        continue
     vg = cloth.vertex_groups.get(eg.group_name)
+    if vg is None:
+        continue
     for v in cloth.data.vertices:
-        if vg.weight(v.index) > 0.0:
-            fitted_set.add(v.index)
+        try:
+            if vg.weight(v.index) > 0.0:
+                fitted_set.add(v.index)
+        except RuntimeError:
+            pass   # vertex not in this group - skip it
 
 fitted_indices    = list(fitted_set)
 preserved_indices = [v.index for v in cloth.data.vertices if v.index not in fitted_set]
-has_preserve      = False   # No follow step - unselected verts are simply frozen
+has_preserve  = False   # no follow step - unselected verts are simply frozen
+preserve_name = ""
 ```
 
-Only the union of the listed exclusive groups is fitted. Everything else is completely frozen. There is no follow step - unselected vertices stay exactly where they are.
+The same `RuntimeError` pattern applies here. Without the `try/except`, any vertex not assigned to the group would raise an unhandled exception and crash the fit. The `pass` in the except block means "this vertex is not in this group, move on."
+
+Two guards run before the inner loop:
+- `if not eg.group_name: continue` - skips empty rows in the Groups to Fit list (rows that were added but never had a group selected).
+- `if vg is None: continue` - skips rows where the named group no longer exists on the mesh (e.g. it was deleted after being added to the list).
+
+Only the union of all listed groups is fitted. Everything else is completely frozen. There is no follow step because `has_preserve` is forced to `False` - unselected vertices stay exactly where they are with no blending at the boundary.
 
 ---
 
