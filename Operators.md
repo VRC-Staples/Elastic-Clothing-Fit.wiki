@@ -57,7 +57,7 @@ cls.poll_message_set(
 
 `poll_message_set()` is available in Blender 3.0+. In older versions the button would still grey out but the tooltip would be generic.
 
-**What it does:** See [Fitting Pipeline](Fitting-Pipeline.txt) for the full step-by-step walkthrough.
+**What it does:** See [Fitting Pipeline](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Fitting-Pipeline) for the full step-by-step walkthrough.
 
 ---
 
