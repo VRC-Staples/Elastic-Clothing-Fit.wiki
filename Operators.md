@@ -143,7 +143,15 @@ def _remove_efit(obj):
         obj.data.update()
 ```
 
-It also scans for and removes any orphaned `EFit_Proxy` objects left in the scene.
+After `_remove_efit` returns, the operator also scans the scene for and removes any orphaned `EFit_Proxy` objects:
+
+```python
+for obj in list(bpy.data.objects):
+    if obj.name.startswith(f"{EFIT_PREFIX}Proxy"):
+        bpy.data.objects.remove(obj, do_unlink=True)
+```
+
+This is done in `EFIT_OT_remove.execute()`, not inside `_remove_efit` itself.
 
 ---
 
