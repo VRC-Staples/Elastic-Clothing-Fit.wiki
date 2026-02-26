@@ -255,4 +255,4 @@ update_reopen_file: BoolProperty(name="Reopen file after update", default=True)
 If True, the startup script timer will call `bpy.ops.wm.open_mainfile()` at 3.5 seconds after Blender restarts, reopening the file that was open before the restart.
 
 ### `dev_local_zip`, `dev_override_newer`, `dev_override_uptodate`
-Developer-only properties shown in the panel only when **Developer Testing** is enabled in add-on preferences. See [Updater](Updater.txt) for details.
+Developer-only properties shown in the panel only when **Developer Testing** is enabled in add-on preferences. See [Updater](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Updater) for details.
