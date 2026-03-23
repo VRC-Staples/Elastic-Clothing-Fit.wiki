@@ -6,17 +6,35 @@ All user-facing settings live in `properties.py`. This page documents every prop
 
 ## PropertyGroup overview
 
-Blender properties must live inside a `PropertyGroup` subclass. This add-on uses three:
+Blender properties must live inside a `PropertyGroup` subclass. This add-on uses four:
 
 | Class | Purpose |
 |-------|---------|
+| `EFitProximityGroup` | One row in the **Proximity Falloff** per-group fine-tuning list |
 | `EFitExclusiveGroup` | One row in the **Groups to Fit** list (Exclusive Vertex Group Fit mode) |
 | `EFitOffsetGroup` | One row in the **Offset Fine Tuning** list |
 | `EFitProperties` | All top-level add-on settings, registered on `bpy.types.Scene` |
 
-`EFitProperties` holds `CollectionProperty(type=EFitExclusiveGroup)` and `CollectionProperty(type=EFitOffsetGroup)`, which means it contains lists of those smaller groups. This is why `EFitExclusiveGroup` and `EFitOffsetGroup` must be registered *before* `EFitProperties` in `__init__.py`.
+`EFitProperties` holds `CollectionProperty` references to the other three. This is why `EFitProximityGroup`, `EFitExclusiveGroup`, and `EFitOffsetGroup` must be registered *before* `EFitProperties` in `__init__.py`.
 
 The properties are accessed in code as `context.scene.efit_props`.
+
+### StringProperty with search for vertex groups
+
+All vertex group pickers use `StringProperty(search=_group_name_search)` instead of the older `EnumProperty(items=...)` pattern. This stores the group name as a plain string, which is immune to index-drift bugs that `EnumProperty` suffers when vertex groups are added, removed, or reordered on the mesh. The `search=` argument provides autocomplete candidates from `_group_name_search`:
+
+```python
+def _group_name_search(self, context, edit_text):
+    if context is None:
+        return []
+    p = context.scene.efit_props
+    if p.clothing_obj and p.clothing_obj.type == 'MESH':
+        return [vg.name for vg in p.clothing_obj.vertex_groups
+                if edit_text.lower() in vg.name.lower()]
+    return []
+```
+
+The `_resolve_vg_name(value)` helper normalizes empty/None values to `""`.
 
 ---
 
@@ -26,18 +44,28 @@ The properties are accessed in code as `context.scene.efit_props`.
 ```python
 body_obj: PointerProperty(name="Body", type=bpy.types.Object, poll=_mesh_poll)
 ```
-An eyedropper that lets the user pick the body mesh. `_mesh_poll` in `state.py` ensures only mesh objects can be selected:
-```python
-def _mesh_poll(self, obj):
-    return obj.type == 'MESH'
-```
+Eyedropper picker for the body mesh. `_mesh_poll` returns `True` only for mesh objects.
 
 ### `clothing_obj`
-Same pattern as `body_obj` but for the clothing mesh.
+Same pattern for the clothing mesh.
 
 ---
 
-## Fit mode
+## Fit mode and exclusive toggle
+
+### `ui_tab`
+```python
+ui_tab: EnumProperty(
+    items=[
+        ('FULL',   "Fit",    "Fit clothing to the body"),
+        ('TOOLS',  "Tools",  "Armature and mesh utilities"),
+        ('UPDATE', "Update", "Check for and install updates"),
+    ],
+    default='FULL',
+    update=_on_tab_change,
+)
+```
+Controls which of the three sidebar tabs is active. Tab switching is disabled during preview. The `_on_tab_change` handler in `preview.py` is currently a no-op but reserved for future tab-change side-effects.
 
 ### `fit_mode`
 ```python
@@ -49,210 +77,191 @@ fit_mode: EnumProperty(
     default='FULL',
 )
 ```
-Controls which vertices are fitted. `FULL` fits the entire mesh (with optional preserve group). `EXCLUSIVE` fits only the vertex groups listed in `exclusive_groups`. The value resets to `'FULL'` after Apply or Cancel.
+Controls which vertices are fitted. This property is driven exclusively by `use_exclusive_mode` — it should not be set directly.
+
+### `use_exclusive_mode`
+```python
+use_exclusive_mode: BoolProperty(
+    name="Exclusive Vertex Group Mode",
+    default=False,
+    update=_on_exclusive_mode_toggle,
+)
+```
+A toggle displayed in the Fit tab. When enabled, `fit_mode` is set to `'EXCLUSIVE'`; when disabled, it is set to `'FULL'`. This is the single authoritative control for fit mode — the `_on_exclusive_mode_toggle` callback syncs `fit_mode` immediately.
 
 ### `exclusive_groups`
 ```python
 exclusive_groups: CollectionProperty(type=EFitExclusiveGroup)
 ```
-A list of `EFitExclusiveGroup` items. Each has a `group_name` (dropdown) and `influence` (0–1000%). In EVGF mode, the union of all listed groups is fitted. Only shown in the panel when `fit_mode == 'EXCLUSIVE'`.
+List of vertex group entries for Exclusive Vertex Group Fit mode. Each entry has `group_name` (StringProperty with search) and `influence` (IntProperty, 0–1000%).
 
 ---
 
-## EFitExclusiveGroup and EFitOffsetGroup
+## EFitExclusiveGroup, EFitOffsetGroup, and EFitProximityGroup
 
-Both classes have the same two fields:
-
-### `group_name`
+### `group_name` (all three)
 ```python
-group_name: EnumProperty(items=_group_name_items)
+group_name: StringProperty(name="Vertex Group", search=_group_name_search)
 ```
-A dropdown listing vertex groups from the clothing object. The items callback `_group_name_items` builds the list dynamically from `p.clothing_obj.vertex_groups` in *reverse* creation order so the newest group appears at the top.
+A searchable text field listing vertex groups from the clothing object. Changing the value in `EFitOffsetGroup` triggers `_on_offset_group_name_update` to recompute cached per-vertex weights. Changing it in `EFitProximityGroup` triggers `_on_proximity_group_name_update`.
 
-**Important: enum items caching.** Blender may garbage-collect the list returned by an items callback between frames. To prevent this, `properties.py` stores the list in a module-level variable:
-
+### `influence` (EFitExclusiveGroup, EFitOffsetGroup)
 ```python
-_group_name_items_cache = []
-
-def _group_name_items(self, context):
-    global _group_name_items_cache
-    items = [("", "None", "")]
-    if context is not None:
-        p = context.scene.efit_props
-        if p.clothing_obj:
-            for vg in reversed(p.clothing_obj.vertex_groups):
-                items.append((vg.name, vg.name, ""))
-    _group_name_items_cache = items   # keep a reference so GC can't collect it
-    return items
+influence: IntProperty(default=100, min=0, max=1000, subtype='PERCENTAGE',
+                       update=_on_offset_group_influence_update)
 ```
+100% is neutral. 0% pulls flush to body. 200% doubles the gap.
 
-`context` can be `None` during undo/redo (Blender calls items callbacks even then), so the guard `if context is not None` is required.
+### EFitProximityGroup additional fields
 
-For `EFitOffsetGroup`, the `group_name` property also has `update=_on_offset_group_name_update` - changing which group an entry points to triggers a re-computation of the per-vertex offset weights in the cache.
+| Property | Default | Description |
+|----------|---------|-------------|
+| `proximity_mode` | `'POST_SHRINKWRAP'` | When to measure distances (Pre-Fit or Post Shrinkwrap) |
+| `proximity_start` | `0.0` | Distance below which vertices get full pull |
+| `proximity_end` | `0.05` | Distance above which vertices get no pull |
+| `proximity_curve` | `'SMOOTH'` | Falloff curve shape (LINEAR, SMOOTH, SHARP, ROOT) |
 
-### `influence`
-```python
-influence: IntProperty(default=100, min=0, max=1000, subtype='PERCENTAGE')
-```
-100% is neutral (same offset as the global Offset value). 0% pulls flush to the body. 200% doubles the gap. `update=_on_offset_group_influence_update` triggers a preview refresh when the value changes.
+All four update via `_on_proximity_group_update` for live preview refresh.
 
 ---
 
 ## Fit Settings
 
-### `fit_amount`
-```python
-fit_amount: FloatProperty(default=0.67, min=0.0, max=1.0, step=1)
-```
-How tightly the clothing hugs the body. 1.0 = full displacement applied. 0.0 = clothing stays at its original positions. The `step=1` sets the arrow-key increment to 0.01 (Blender's `step` is in units of 0.01). `update=_on_preview_prop_update`.
+| Property | Type | Default | Range | Callback |
+|----------|------|---------|-------|----------|
+| `fit_amount` | Float | 0.67 | 0.0–1.0 | `preview_prop_update` |
+| `offset` | Float | 0.005 | 0.0–0.5 | `preview_prop_update` |
+| `proxy_triangles` | Int | 300,000 | 10k–2M | None (fit-time only) |
+| `preserve_uvs` | Bool | True | — | None (fit-time only) |
+| `use_proxy_hull` | Bool | False | — | None (fit-time only) |
 
-### `offset`
-```python
-offset: FloatProperty(default=0.005, min=0.0, max=0.5, step=0.01, precision=4, subtype='DISTANCE')
-```
-The gap between the fitted clothing and the body surface. `subtype='DISTANCE'` means Blender displays it in scene units. The 4-decimal precision is needed because 0.005 is a typical value in real-world scale scenes. `update=_on_preview_prop_update`.
-
-### `proxy_triangles`
-```python
-proxy_triangles: IntProperty(default=300000, min=10000, max=2000000, step=50000)
-```
-Target triangle count for the proxy mesh. Higher = more accurate displacement transfer but longer fit time. No `update=` callback - this only affects the fit, not the preview.
-
-### `preserve_uvs`
-```python
-preserve_uvs: BoolProperty(default=True)
-```
-If True, UV coordinates are saved before fitting and restored afterwards. No `update=` callback - only affects the fit.
+`use_proxy_hull` enables the convex-hull body proxy (see [Fitting Pipeline — Hull proxy](Fitting-Pipeline#step-4---optional-hull-proxy)).
 
 ---
 
 ## Shape Preservation
 
-### `smooth_factor`
-```python
-smooth_factor: FloatProperty(default=0.75, min=0.0, max=2.0, update=_on_smooth_mod_update)
-```
-The Factor of the `CORRECTIVE_SMOOTH` modifier added to the clothing. Higher values push the clothing back toward its original shape more aggressively. `_on_smooth_mod_update` updates the modifier in real time during preview.
+| Property | Type | Default | Range | Callback |
+|----------|------|---------|-------|----------|
+| `smooth_factor` | Float | 0.75 | 0.0–2.0 | `smooth_mod_update` |
+| `smooth_iterations` | Int | 10 | 0–100 | `smooth_mod_update` |
+| `use_proximity_falloff` | Bool | False | — | `preview_prop_update` |
+| `proximity_mode` | Enum | `'POST_SHRINKWRAP'` | — | None (fit-time only) |
+| `proximity_start` | Float | 0.0 | 0.0–1.0 | `preview_prop_update` |
+| `proximity_end` | Float | 0.05 | 0.001–1.0 | `preview_prop_update` |
+| `proximity_curve` | Enum | `'SMOOTH'` | — | `preview_prop_update` |
 
-### `smooth_iterations`
+> **Note:** `proximity_mode` has no `update=` callback by design — changing Mode during a live preview has no effect. Mode is evaluated at fit time (when `EFIT_OT_fit.execute()` runs), not during the preview tick. To change the mode, cancel or apply the current preview and re-fit.
+
+---
+
+## Proximity Falloff
+
+### `use_proximity_group_tuning`
 ```python
-smooth_iterations: IntProperty(default=10, min=0, max=100, update=_on_smooth_mod_update)
+use_proximity_group_tuning: BoolProperty(default=False)
 ```
-How many corrective smooth iterations to apply. Setting to 0 removes the modifier entirely. `_on_smooth_mod_update` adds or removes the modifier as needed.
+When True and `proximity_groups` is non-empty, each vertex group uses its own falloff settings. When True but no groups are defined, the global controls still apply with an "Add a group" hint shown.
+
+### `proximity_groups`
+```python
+proximity_groups: CollectionProperty(type=EFitProximityGroup)
+```
+Per-vertex-group proximity falloff settings.
 
 ---
 
 ## Post-Fit Options
 
-### `post_symmetrize` / `symmetrize_axis`
-```python
-post_symmetrize: BoolProperty(default=False)
-symmetrize_axis: EnumProperty(
-    items=[
-        ('POSITIVE_X', "+X to -X", "..."),
-        ('NEGATIVE_X', "-X to +X", "..."),
-        # ... all 6 axis directions
-    ],
-    default='POSITIVE_X',
-)
-```
-When `post_symmetrize` is True, Blender's Symmetrize operation is run at Apply time to mirror one side of the clothing to the other. The axis dropdown is only shown in the panel when `post_symmetrize` is True. No `update=` callback - only affects Apply.
-
-### `post_laplacian` / `laplacian_factor` / `laplacian_iterations`
-```python
-post_laplacian:      BoolProperty(default=False, update=_on_smooth_mod_update)
-laplacian_factor:    FloatProperty(default=0.25, min=0.0, max=10.0, update=_on_smooth_mod_update)
-laplacian_iterations: IntProperty(default=1, min=1, max=50, update=_on_smooth_mod_update)
-```
-Controls a `LAPLACIANSMOOTH` modifier added to the clothing during preview. This is an extra smoothing pass on top of the corrective smooth, applied at the mesh level rather than the displacement level. Useful for cleaning up small surface irregularities. The modifier is added/removed live via `_on_smooth_mod_update`.
+| Property | Type | Default | Callback |
+|----------|------|---------|----------|
+| `post_laplacian` | Bool | False | `smooth_mod_update` |
+| `laplacian_factor` | Float | 0.25 | `smooth_mod_update` |
+| `laplacian_iterations` | Int | 1 | `smooth_mod_update` |
 
 ---
 
 ## Preserve Group
 
-### `preserve_group`
-```python
-preserve_group: EnumProperty(items=_preserve_group_items)
-```
-A dropdown listing vertex groups from the clothing. Uses `_preserve_group_items`, which is the same pattern as `_group_name_items` but operates on `self.clothing_obj` directly (because `self` here is the `EFitProperties` instance, which has `clothing_obj` as a direct attribute). No `update=` callback - only affects the fit.
-
-### `follow_strength`
-```python
-follow_strength: FloatProperty(default=1.0, min=0.0, max=1.0, update=_on_preview_prop_update)
-```
-How strongly preserved vertices follow nearby fitted areas. 1.0 = full follow. 0.0 = preserved vertices don't move at all. `update=_on_preview_prop_update` - changing this is live during preview.
+| Property | Type | Default | Callback |
+|----------|------|---------|----------|
+| `preserve_group` | String (search) | `""` | None (fit-time only) |
+| `follow_strength` | Float (0–1) | 1.0 | `preview_prop_update` |
+| `follow_neighbors` | Int (1–64) | 8 | `preview_prop_update` |
 
 ---
 
 ## Advanced Adjustments
 
-### `disp_smooth_passes`
-```python
-disp_smooth_passes: IntProperty(default=15, min=0, max=50, update=_on_preview_prop_update)
-```
-How many adaptive smoothing passes to run. More passes = smoother crease areas but more processing time per preview update.
-
-### `disp_smooth_threshold`
-```python
-disp_smooth_threshold: FloatProperty(default=2.0, min=0.5, max=10.0, step=1, update=_on_preview_prop_update)
-```
-The multiplier applied to the median gradient to set the crease-detection threshold. Lower values treat gentle gradients as creases (more smoothing overall). Higher values only smooth sharp discontinuities.
-
-### `disp_smooth_min`
-```python
-disp_smooth_min: FloatProperty(default=0.05, min=0.0, max=1.0, step=1, update=_on_preview_prop_update)
-```
-The blend weight applied to smooth areas (below the gradient threshold). Keeping this low (0.0–0.1) preserves surface detail in flat areas.
-
-### `disp_smooth_max`
-```python
-disp_smooth_max: FloatProperty(default=0.80, min=0.0, max=1.0, step=1, update=_on_preview_prop_update)
-```
-The blend weight applied to crease areas (above the gradient threshold). Higher values smooth creases more aggressively.
-
-### `follow_neighbors`
-```python
-follow_neighbors: IntProperty(default=8, min=1, max=64, update=_on_preview_prop_update)
-```
-How many nearby fitted vertices each preserved vertex samples when calculating how much to follow. Higher values produce a smoother transition at the boundary between preserved and fitted areas, but increase computation time per preview update.
+| Property | Type | Default | Range | Callback |
+|----------|------|---------|-------|----------|
+| `disp_smooth_passes` | Int | 15 | 0–50 | `preview_prop_update` |
+| `disp_smooth_threshold` | Float | 2.0 | 0.5–10.0 | `preview_prop_update` |
+| `disp_smooth_min` | Float | 0.05 | 0.0–1.0 | `preview_prop_update` |
+| `disp_smooth_max` | Float | 0.80 | 0.0–1.0 | `preview_prop_update` |
 
 ---
 
 ## Miscellaneous
 
 ### `cleanup`
-```python
-cleanup: BoolProperty(name="Replace Previous", default=True)
-```
-When True, existing `EFit_` modifiers and stored originals are cleared before the new fit runs. Disabling this lets you stack fits or manually manage fit data.
+`BoolProperty(name="Replace Previous", default=True)` — clears previous fit data before running a new fit.
 
 ### `show_advanced`
-```python
-show_advanced: BoolProperty(name="Advanced Settings", default=False)
-```
-Controls whether the Advanced Settings section is expanded in the panel. Blender stores this per-scene.
+`BoolProperty(name="Advanced Settings", default=False)` — master collapse toggle for all advanced sections.
 
 ### `offset_groups`
-```python
-offset_groups: CollectionProperty(type=EFitOffsetGroup)
-```
-The list of per-group offset fine-tuning entries (Full Mesh Fit mode only).
+`CollectionProperty(type=EFitOffsetGroup)` — per-group offset fine-tuning entries.
 
 ---
 
-## Update / Dev Properties
+## Tools tab properties
 
-### `update_save_file`
+### Armature Display
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `armature_display_type` | Enum | `'STICK'` | How the armature is drawn (Wire, Solid, B-Bone, Envelope, Stick, Octahedral) |
+| `armature_show_in_front` | Bool | False | Draw armature in front of other objects |
+
+### Merge Armatures
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `merge_source_armature` | Pointer (Armature) | None | Base armature that stays |
+| `merge_target_armature` | Pointer (Armature) | None | Armature to merge into base |
+| `merge_bones` | Bool | True | Combine all bones into one armature |
+| `merge_align_first` | Bool | False | Translate source to align root bones first |
+
+### Mesh Split
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `mesh_split_mode` | Enum | `'LOOSE_PARTS'` | Split by: Loose Parts, Material, or Vertex Group |
+| `mesh_split_group` | String | `""` | Vertex group name (when splitting by VG) |
+
+### Mesh Join
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `mesh_join_merge` | Bool | False | Merge vertices within threshold after joining |
+| `mesh_join_threshold` | Float | 0.001 | Merge distance threshold |
+
+---
+
+## Update properties
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `update_save_file` | Bool | True | Save current file before restarting |
+| `update_reopen_file` | Bool | True | Reopen file after update |
+| `use_nightly_channel` | Bool | False | Check nightly dev builds instead of stable |
+| `dev_update_url` | String | `"http://localhost:8198"` | Dev mode update server URL |
+
+---
+
+## Addon Preferences
+
+`EFitAddonPreferences` is registered under **Edit > Preferences > Add-ons > Elastic Clothing Fit**.
+
+### `developer_mode`
 ```python
-update_save_file: BoolProperty(name="Save current file before restarting", default=True)
+developer_mode: BoolProperty(default=False, update=_on_developer_mode_update)
 ```
-Shown in the panel when a download is ready. If True, the install_restart operator calls `bpy.ops.wm.save_mainfile()` before restarting.
-
-### `update_reopen_file`
-```python
-update_reopen_file: BoolProperty(name="Reopen file after update", default=True)
-```
-If True, the startup script timer will call `bpy.ops.wm.open_mainfile()` at 3.5 seconds after Blender restarts, reopening the file that was open before the restart.
-
-### `dev_local_zip`, `dev_override_newer`, `dev_override_uptodate`
-Developer-only properties shown in the panel only when **Developer Testing** is enabled in add-on preferences. See [Updater](https://github.com/VRC-Staples/Elastic-Clothing-Fit/wiki/Updater) for details.
+Enables developer-facing options (Nightly channel toggle, dev update server URL). The `update=` callback syncs the value to `panels._cached_developer_mode` so the panel draw function never traverses `context.preferences.addons` on every redraw.
