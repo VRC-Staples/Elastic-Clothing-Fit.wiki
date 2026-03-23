@@ -26,10 +26,11 @@ Panel shows          Panel shows
                             │
                             ▼
                      Background thread streams zip to disk
+                     SHA-256 verified against release notes
                             │
                             ▼
                      Panel shows "Downloading... X%"
-                     (updates every chunk via timer)
+                     (updates every ≥5% progress via timer)
                             │
                             ▼
                      Panel shows "vX.Y.Z downloaded."
@@ -39,18 +40,18 @@ Panel shows          Panel shows
                      User clicks "Restart and Install"
                             │
                             ▼
-                     Write one-shot startup script
+                     Write sidecar JSON + startup script
                      → Launch new Blender process
                      → Quit current Blender
                             │
                             ▼
                      New Blender starts, loads startup script
                      → Timer fires at 2.0s:
+                           reads paths from sidecar JSON
                            bpy.ops.preferences.addon_install(...)
                            bpy.ops.preferences.addon_enable(...)
                            bpy.ops.wm.save_userpref()
-                           delete zip (if downloaded)
-                           delete startup script
+                           deletes zip, script, and sidecar
                      → Timer fires at 3.5s (if reopen requested):
                            bpy.ops.wm.open_mainfile(filepath=...)
 ```
@@ -61,20 +62,23 @@ Panel shows          Panel shows
 
 ```python
 _state = {
-    'status':   'idle',   # idle | checking | up_to_date | available | downloading | ready | error
-    'tag':      '',       # e.g. 'v1.0.5' - the version string from GitHub
-    'version':  None,     # tuple e.g. (1, 0, 5)
-    'url':      '',       # download URL for the release zip
-    'zip_path': '',       # local file path once downloaded
-    'progress': 0.0,      # 0.0 to 1.0 during download
-    'error':    '',       # short error message if something went wrong
+    'status':              'idle',    # idle | checking | up_to_date | available | downloading | ready | error
+    'tag':                 '',        # e.g. 'v1.0.5'
+    'version':             None,      # tuple e.g. (1, 0, 5)
+    'url':                 '',        # download URL for the release zip
+    'zip_path':            '',        # local file path once downloaded
+    'progress':            0.0,       # 0.0 to 1.0 during download
+    'error':               '',        # short error message
+    'blender_min':         None,      # minimum Blender version required by remote release
+    'blender_blocked':     False,     # True if installed Blender is below blender_min
+    'blender_min_required': None,     # copy of blender_min for panel display
+    'expected_sha256':     None,      # hex SHA-256 from release notes, or None
 }
 ```
 
-`get_state()` returns a reference to this dict. The panel reads it every redraw to decide what to show.
+**Thread safety:** A `threading.Lock` (`_state_lock`) protects all multi-key writes so the panel draw callback never reads a partially-updated state. Single-key reads (like `_state['status']`) are atomic in CPython and do not need the lock.
 
-**Why a module-level dict instead of instance variables?**
-`updater.py` has no class. All the state lives in a single module-level dict so that background threads (which have no `self`) can write to it directly. Background threads call `_state['status'] = 'downloading'` without needing a reference to any object.
+`get_state()` returns `dict(_state)` — a shallow copy safe to iterate without holding the lock. `get_status()` returns `_state['status']` directly, avoiding the dict allocation for operator polls that only need the status key.
 
 ---
 
@@ -92,7 +96,7 @@ def _read_installed_version():
 _CURRENT_VERSION = _read_installed_version()
 ```
 
-This runs *once at module import time* on the main thread. Background threads cannot reliably access `sys.modules` or `bpy.context`, so the version is captured here where the environment is fully loaded. The fallback `(1, 0, 4)` ensures the variable always has a valid value even if the package metadata is not available.
+This runs once at module import time on the main thread. Background threads cannot reliably access `sys.modules` or `bpy.context`, so the version is captured early.
 
 ---
 
@@ -100,65 +104,41 @@ This runs *once at module import time* on the main thread. Background threads ca
 
 ```python
 def check_for_update():
-    _state['status'] = 'checking'
-    _state['error']  = ''
-    _schedule_redraw()
+    # Read bpy.* values on the main thread
+    use_nightly     = p.use_nightly_channel
+    dev_url_base    = p.dev_update_url.strip() if _is_dev_mode() else ''
+    blender_version = bpy.app.version
 
-    t = threading.Thread(target=_check_thread, daemon=True)
+    t = threading.Thread(target=_check_thread, kwargs={...}, daemon=True)
     t.start()
 ```
 
-`daemon=True` means the thread will be killed automatically when Blender quits, so it does not prevent Blender from closing.
+All `bpy.*` reads happen on the main thread before the thread starts. The thread function receives values as keyword arguments — it never touches `bpy.*` directly.
 
-### `_check_thread()` - the background worker
+**Re-entry guard:** A second call while a check is in-flight is a no-op (checked via `_active_check_thread.is_alive()`).
 
-1. **Read dev overrides** - wrapped in `try/except` because `bpy.context` is not thread-safe. If it fails, the dev flags default to False.
+**Headless guard:** `check_for_update()` is a no-op when `bpy.app.background` is True, because background Blender has no update panel and discards the Python environment during `load_post`, which would crash a running thread.
 
-2. **Query GitHub API:**
-   ```python
-   req = urllib.request.Request(
-       "https://api.github.com/repos/VRC-Staples/Elastic-Clothing-Fit/releases/latest",
-       headers={'User-Agent': 'ElasticClothingFit-Updater'},
-   )
-   with urllib.request.urlopen(req, timeout=10) as resp:
-       data = json.loads(resp.read().decode('utf-8'))
-   ```
-   The `User-Agent` header is required by GitHub's API - requests without one are rejected.
+### `_check_thread()` — the background worker
 
-3. **SSL fallback** - If the first request fails with an SSL error, it retries with certificate verification disabled:
-   ```python
-   ctx = ssl.create_default_context()
-   ctx.check_hostname = False
-   ctx.verify_mode    = ssl.CERT_NONE
-   ```
-   This handles systems with outdated CA certificate stores. It is a known trade-off.
+1. **Fetch the release JSON** from the GitHub API (or dev server). Uses `_urlopen_with_retry` with exponential backoff (1s, 2s, 4s) and the `_cancel_event` for cancellable sleeps.
+2. **Parse the version** with `_parse_version()` which strips leading `v`/`V` and splits on `.`.
+3. **Find the zip asset** by scanning `data['assets']` for a `.zip` file.
+4. **Validate the download URL** against an allowlist of trusted domains.
+5. **Parse optional metadata** from release notes: `BLENDER_MIN=X.Y.Z` and `SHA256: <64 hex>`.
+6. **Compare versions** to decide `'available'` vs `'up_to_date'`.
 
-4. **Parse the version:**
-   ```python
-   def _parse_version(tag):
-       tag   = tag.lstrip('vV').strip()   # strip leading 'v' or 'V'
-       parts = tag.split('.')
-       return tuple(int(p) for p in parts)  # e.g. 'v1.0.5' → (1, 0, 5)
-   ```
+---
 
-5. **Find the zip asset:**
-   ```python
-   for asset in data.get('assets', []):
-       if asset.get('name', '').endswith('.zip'):
-           zip_url = asset.get('browser_download_url', '')
-           break
-   ```
+## Nightly channel
 
-6. **Compare versions:**
-   ```python
-   if remote_version > current:
-       _state['status'] = 'available'
-   else:
-       _state['status'] = 'up_to_date'
-   ```
-   Tuple comparison in Python is lexicographic: `(1, 0, 5) > (1, 0, 4)` is True.
+When `use_nightly_channel` is True, the check thread queries the `nightly` release tag instead of `latest`. Nightly builds have filenames like `ElasticClothingFit-v1.0.5-nightly-202603101031.zip`.
 
-7. **Schedule a redraw** so the panel reflects the new status.
+**Version comparison for nightlies:**
+1. Compare semver tuples first.
+2. If equal, compare the 12-digit build timestamp embedded in the filename against the timestamp stored in `_nightly.txt` inside the installed addon.
+
+This allows multiple nightly builds per day to be distinguished. The `_nightly.txt` file is written during the build process and contains `<timestamp> <short-hash>`.
 
 ---
 
@@ -166,71 +146,53 @@ def check_for_update():
 
 ```python
 def download_and_prepare():
-    _state['status']   = 'downloading'
-    _state['progress'] = 0.0
-    _schedule_redraw()
-
-    t = threading.Thread(target=_download_thread, daemon=True)
+    scripts_dir = bpy.utils.user_resource('SCRIPTS')  # read on main thread
+    t = threading.Thread(target=_download_thread, kwargs={'scripts_dir': scripts_dir}, daemon=True)
     t.start()
 ```
 
-### `_download_thread()` - the download worker
+### `_download_thread()` — the download worker
 
-The zip is saved to a dedicated cache directory inside Blender's user scripts folder:
-
-```python
-scripts_dir = bpy.utils.user_resource('SCRIPTS')
-cache_dir   = os.path.join(scripts_dir, 'efit_update_cache')
-os.makedirs(cache_dir, exist_ok=True)
-zip_path    = os.path.join(cache_dir, f'ElasticClothingFit-{tag}.zip')
-```
-
-`bpy.utils.user_resource('SCRIPTS')` returns the path to the user's Blender scripts directory (e.g. `C:\Users\Name\AppData\Roaming\Blender Foundation\Blender\4.x\scripts`).
-
-The download streams in 64 KB chunks:
-
-```python
-chunk_size = 65536
-with open(zip_path, 'wb') as fh:
-    while True:
-        chunk = resp.read(chunk_size)
-        if not chunk:
-            break
-        fh.write(chunk)
-        downloaded += len(chunk)
-        if total > 0:
-            _state['progress'] = downloaded / total
-        _schedule_redraw()   # update the % in the panel after each chunk
-```
-
-`resp.headers.get('Content-Length', 0)` gives the total file size for the progress calculation. If the server does not send a Content-Length header, `total` will be 0 and progress will stay at 0.0 throughout.
-
-On any exception, the partial file is deleted and status is set to `'error'`.
+1. **Validates the tag** against `_SAFE_TAG_RE` before splicing it into a filesystem path.
+2. **Streams in 64 KB chunks** to `efit_update_cache/ElasticClothingFit-{tag}.zip`.
+3. **Computes SHA-256 inline** during the write loop — no second pass over the file.
+4. **Size cap:** Aborts if the download exceeds 50 MB (`MAX_DOWNLOAD_BYTES`). Closes the file handle before `os.remove()` on Windows to avoid `PermissionError`.
+5. **SHA-256 verification:** If the release notes contain `SHA256: <hash>`, the computed digest is compared. Mismatch → error. Missing hash → error (downloads without a hash are rejected).
+6. **Progress throttling:** Redraws are scheduled only when progress changes by ≥5% to reduce UI thrash.
+7. **Nightly cache refresh:** After a successful download, `panels._refresh_nightly_content()` is called so the version display updates immediately.
 
 ---
 
-## Scheduling redraws from background threads
+## Security
 
-Blender's UI is not thread-safe. You cannot call `area.tag_redraw()` from a background thread - it would corrupt Blender's internal state. Instead, the updater uses Blender's timer system to run the redraw on the main thread:
+The updater implements several layers of security:
 
-```python
-def _schedule_redraw():
-    def _do_redraw():
-        for window in bpy.context.window_manager.windows:
-            for area in window.screen.areas:
-                if area.type == 'VIEW_3D':
-                    area.tag_redraw()
-        return None   # returning None unregisters the timer
+### Domain allowlist
+Download URLs must start with one of:
+- `https://github.com/`
+- `https://objects.githubusercontent.com/`
+- `https://github-releases.githubusercontent.com/`
 
-    try:
-        bpy.app.timers.register(_do_redraw, first_interval=0.0)
-    except Exception:
-        pass
-```
+In dev mode, `http://localhost` is also permitted.
 
-`bpy.app.timers.register(..., first_interval=0.0)` schedules the function to run on the next main-thread frame, which is safe. The function returns `None` to unregister itself after running once.
+### Redirect handler
+`_AllowlistRedirectHandler` rejects HTTP redirects to untrusted domains. GitHub's CDN redirects are allowed; anything else raises an error.
 
-This is called after every 64 KB chunk during download, so the percentage shown in the panel updates live.
+### Tag validation
+`_SAFE_TAG_RE = re.compile(r'^v?\d+\.\d+\.\d+')` ensures the tag matches a semver pattern before it is used in filesystem paths. Tags like `../../etc/passwd` are rejected.
+
+### SHA-256 verification
+The release notes must contain `SHA256: <64 hex chars>`. The hash is computed inline during download. If the hashes don't match, the downloaded file is deleted and an error is shown. If no hash is present in the release notes, the download is also rejected.
+
+### Dev URL validation
+`_validate_dev_url()` restricts the dev update URL to `localhost`, `127.0.0.1`, or `*.local` hosts only.
+
+### Response size caps
+- API JSON: 1 MB max (`MAX_JSON_BYTES`). A real response is ~10 KB.
+- Download zip: 50 MB max (`MAX_DOWNLOAD_BYTES`).
+
+### Cancellable retry backoff
+Retry sleeps use `_cancel_event.wait(timeout=2**attempt)` instead of `time.sleep()`. When the addon unregisters, `_cancel_event.set()` is called, immediately waking any sleeping thread so it can exit cleanly.
 
 ---
 
@@ -238,77 +200,50 @@ This is called after every 64 KB chunk during download, so the percentage shown 
 
 ### Why a startup script?
 
-Blender cannot reinstall its own add-ons while it is running - the files are locked by the running process. The solution is:
-
-1. Write a startup script that will install the add-on.
+Blender cannot reinstall its own add-ons while running — the files are locked by the running process. The solution:
+1. Write a startup script + sidecar JSON.
 2. Launch a new Blender process.
-3. Quit the current Blender process.
-4. When the new process starts, it loads the startup script, which installs the add-on.
-5. The startup script deletes itself so it does not run again on subsequent launches.
+3. Quit the current process.
+4. The new process loads the startup script, which reads paths from the sidecar and installs the addon.
 
 ### `install_and_restart(reopen_filepath='')`
 
-**Step 1: Determine which zip to install**
+**Step 1 — Write sidecar JSON**
+
+Paths are serialised via a JSON sidecar file (`_efit_update_paths.json`), NOT embedded in the script source string. The sidecar is written atomically using `os.replace()`:
 
 ```python
-if dev_mode and local_zip:
-    install_zip     = local_zip         # use the user-specified local file
-    using_local_zip = True
-else:
-    install_zip = _state.get('zip_path', '')   # use the downloaded file
+sidecar_data = {
+    'zip_path':        install_zip,
+    'script_path':     script_path,
+    'reopen_filepath': reopen_filepath or '',
+    'expected_sha256': _state.get('expected_sha256'),
+}
+tmp_sidecar = sidecar_path + '.tmp'
+with open(tmp_sidecar, 'w') as fh:
+    json.dump(sidecar_data, fh)
+os.replace(tmp_sidecar, sidecar_path)
 ```
 
-In dev testing mode with a local zip specified, the local zip is used. This allows testing the install pipeline without needing a real GitHub download.
+This eliminates the path-injection vulnerability of `repr()` string embedding.
 
-**Step 2: Write the startup script**
+**Step 2 — Write startup script**
 
-The script is written as a Python string using `repr()` for file paths, which safely handles backslashes on Windows:
+The script is a static template that reads paths from the sidecar at timer-callback time:
 
 ```python
-startup_dir = os.path.join(bpy.utils.user_resource('SCRIPTS'), 'startup')
-os.makedirs(startup_dir, exist_ok=True)
-script_path = os.path.join(startup_dir, '_efit_pending_update.py')
+def _run():
+    sidecar = os.path.join(os.path.dirname(__file__), '_efit_update_paths.json')
+    with open(sidecar) as f:
+        d = json.load(f)
+    # ... install addon from d['zip_path'], delete files ...
+
+bpy.app.timers.register(_run, first_interval=2.0)
 ```
 
-The script content (written as a string literal):
+The 2.0-second delay gives Blender time to finish loading. If `reopen_filepath` is set, a second timer at 3.5s reopens the file.
 
-```python
-script_src = (
-    "import bpy, os\n"
-    "\n"
-    "def _run():\n"
-    f"    zip_path    = {repr(install_zip)}\n"     # repr() escapes backslashes
-    f"    script_path = {repr(script_path)}\n"
-    "    if os.path.exists(zip_path):\n"
-    "        bpy.ops.preferences.addon_install(overwrite=True, filepath=zip_path)\n"
-    "        bpy.ops.preferences.addon_enable(module='elastic_fit')\n"
-    "        bpy.ops.wm.save_userpref()\n"
-    "        try: os.remove(zip_path)\n"          # delete zip (unless it's the local dev zip)
-    "        except: pass\n"
-    "    try: os.remove(script_path)\n"            # always delete the script itself
-    "    except: pass\n"
-    "\n"
-    "bpy.app.timers.register(_run, first_interval=2.0)\n"   # run 2 seconds after startup
-)
-```
-
-The `first_interval=2.0` delay gives Blender time to finish loading before the install runs. Without the delay, `bpy.ops.preferences.addon_install` would be called before Blender is fully initialized and would fail.
-
-If `reopen_filepath` is set, a second timer is added to the script:
-
-```python
-reopen_block = (
-    "\n"
-    "def _reopen():\n"
-    f"    bpy.ops.wm.open_mainfile(filepath={repr(reopen_filepath)})\n"
-    "\n"
-    "bpy.app.timers.register(_reopen, first_interval=3.5)\n"
-)
-```
-
-The 3.5-second delay ensures the add-on install (at 2.0s) has completed before the file is reopened.
-
-**Step 3: Launch new Blender and quit**
+**Step 3 — Launch new Blender and quit**
 
 ```python
 kwargs = {}
@@ -320,39 +255,19 @@ subprocess.Popen([bpy.app.binary_path], **kwargs)
 bpy.ops.wm.quit_blender()
 ```
 
-`bpy.app.binary_path` is the full file path to the Blender executable that is currently running. For example on Windows it might be `C:\Program Files\Blender Foundation\Blender 4.1\blender.exe`, on macOS `/Applications/Blender.app/Contents/MacOS/Blender`, and on Linux `/usr/bin/blender`.
+On Windows, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` prevents the child process from being killed when the parent exits. On macOS/Linux, child processes are automatically re-parented to init/launchd, so no special flags are needed.
 
-`subprocess.Popen` starts the new process without waiting for it to finish (it is non-blocking). `bpy.ops.wm.quit_blender()` then exits the current process.
-
-**Why the Windows-specific flags?**
-
-On Windows, every process belongs to a *Job Object*. By default, when Blender starts a child process with `subprocess.Popen`, that child inherits the parent's Job Object. When the parent process is killed (which is exactly what `quit_blender()` does), Windows automatically terminates all child processes in the same Job Object. This means the new Blender instance would be killed before it even finished loading.
-
-`DETACHED_PROCESS` tells Windows to not attach the child to the parent's console or job. `CREATE_NEW_PROCESS_GROUP` creates a completely new process group for the child. Together, they ensure the new Blender instance is a fully independent process that survives the parent quitting.
-
-On macOS and Linux, child processes are automatically re-parented to the system init process (PID 1 or launchd) when their parent exits, so they always survive. No special flags are needed.
-
-The `**kwargs` pattern passes the flags only on Windows:
-```python
-# On Windows:  Popen([path], creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-# On macOS/Linux: Popen([path])   -- kwargs is empty, so nothing extra is passed
-```
+A guard verifies `bpy.app.binary_path` exists before attempting `Popen`. On failure, the startup script and sidecar are cleaned up to prevent stale files from running on a manual restart.
 
 ---
 
 ## Developer testing mode
 
-The dev mode is enabled in **Edit > Preferences > Add-ons > Elastic Clothing Fit**. When enabled, a section appears at the bottom of the panel updates box with three overrides:
+Developer mode is enabled in **Edit > Preferences > Add-ons > Elastic Clothing Fit** via the `developer_mode` toggle. When enabled:
 
-### `dev_local_zip`
-A file path to a local `.zip` file. When set, `install_and_restart()` uses this zip instead of the downloaded GitHub zip. Allows testing the full install pipeline without a network connection or a published release.
+- **Nightly channel toggle** appears in the Update tab.
+- **Dev update URL** field appears if `_dev_mode` marker file exists.
 
-### `dev_override_newer`
-Forces `_check_thread` to report `status = 'available'` regardless of the actual version comparison. Useful for testing the "update available" UI state without needing GitHub to actually have a newer version.
+The dev mode marker file (`elastic_fit/_dev_mode`) is a zero-byte file that must be manually created — it is not committed to the repository.
 
-### `dev_override_uptodate`
-Forces `status = 'up_to_date'`. Useful for testing the up-to-date UI state.
-
-Both overrides only apply when `dev_update_testing` is True. In normal mode, the real version comparison is always used.
-
-**Note:** Even in dev mode, the add-on still hits the GitHub API for the version check (to test the network path). The overrides only affect what status is reported after the API call succeeds.
+`_is_dev_mode()` checks for the marker file at import time. When both `developer_mode` preference and `_dev_mode` marker exist, the `dev_update_url` field is shown, allowing the update check to hit a local test server instead of GitHub.
