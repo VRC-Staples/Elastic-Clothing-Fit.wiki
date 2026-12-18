@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+const themeKey = 'elastic-fit-wiki-theme';
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+let preference;
+try {
+  preference = localStorage.getItem(themeKey);
+} catch {
+  // Some browsers block storage for local files.
+}
+function applyTheme() {
+  document.documentElement.dataset.theme = preference || (systemTheme.matches ? 'dark' : 'light');
+}
+applyTheme();
+</script>
+<title>Elastic Clothing Fit · Wiki</title>
+<style>{{styles}}</style>
+</head>
+<body>
+<header><div class="bar">
+  <button class="compact" id="menu" aria-label="Browse pages" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg></button>
+  <a href="#Home" class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M2 12 18 3l16 9-16 9Z" fill="#5759ce"/><path d="m2 19 16 9 16-9" stroke="#7778eb"/><path d="m2 26 16 9 16-9" stroke="#158582"/><path d="m10 7 16 9m0-9-16 9" stroke="white" stroke-width="1.4"/></svg>Elastic Clothing Fit<span>Wiki</span></a>
+  <button id="find" aria-label="Search the wiki" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 6 6"/></svg><span>Search the wiki</span><kbd>Ctrl K</kbd></button>
+  <div class="actions">
+    <button id="theme" type="button" aria-label="Dark mode">
+      <svg class="moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 14A9.4 9.4 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg>
+      <svg class="sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+    </button>
+    <a class="repo" href="https://github.com/VRC-Staples/Elastic-Clothing-Fit" target="_blank" rel="noopener">GitHub <svg viewBox="0 0 24 24"><path d="M6 18 19 5M7 5h12v12"/></svg></a>
+  </div>
+</div></header>
+<div class="book">
+  <aside id="chapters"><nav aria-label="Wiki pages">{{navigation}}</nav></aside>
+  <main><button id="contents" class="compact" aria-haspopup="dialog">On this page <span>⌄</span></button>{{articles}}</main>
+  <aside id="outline"><nav aria-label="On this page"></nav></aside>
+</div>
+<dialog id="drawer" aria-label="Navigation"><button class="close" aria-label="Close">×</button></dialog>
+<dialog id="search" aria-label="Search the wiki">
+  <div class="query"><input type="search" aria-label="Search all pages" placeholder="Search all pages" autocomplete="off"><button class="close" aria-label="Close">×</button></div>
+  <div id="results" aria-live="polite"></div>
+</dialog>
+<dialog id="zoom" aria-label="Enlarged diagram"><button class="close" aria-label="Close">×</button><div></div></dialog>
+<script>{{script}}</script>
+</body>
+</html>

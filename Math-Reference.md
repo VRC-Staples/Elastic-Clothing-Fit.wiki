@@ -1,305 +1,187 @@
-# Math Reference
+# Calculate one fit by hand
 
-This page collects all the mathematical formulas and algorithms used in the add-on, with worked examples you can follow by hand. Each section is self-contained — you can read them in any order.
+> The code examples linked to [`8703a75`](https://github.com/VRC-Staples/Elastic-Clothing-Fit/tree/8703a75f6d1c2428a0319d0dfc844d065dfcd23d) describe that Classic snapshot. See [the nightly guide](Home#curious-about-the-code) for current code paths.
 
----
+A cuff still moves at Fit Amount `0`. A preserved zipper ignores that same movement. Both results can be correct. The cuff gets an extra group offset. Preserve-follow uses the movement **before** that offset <sup>[deformation.py:271](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L271-L303)</sup>.
 
-## Subdivision level calculation
+Work along one axis first. A position tells you where a vertex is. A displacement tells you how far to move it, with a sign for direction. The code does the same arithmetic on `x`, `y` and `z` in clothing coordinates <sup>[pipeline.py:228](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L228-L245) · [deformation.py:1](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L1-L8)</sup>.
 
-**Where:** `state._calc_subdivisions()`
+These calculations end at the Classic candidate. In the dev build, [Minimum Gap](Constrained-Fit#choose-a-control) can also move a vertex at zero Fit Amount. See [what Lean proves for a plane](Constrained-Fit#what-the-checks-establish) before applying that reasoning to a curved body.
 
-Each subdivision level multiplies the triangle count by approximately 4. Given a clothing mesh with `c` triangles and a target of `t` triangles:
+## What happens in what order?
 
+`PreparedFit.evaluate` takes the proposed movement from [surface transfer](Fitting-Pipeline#how-surface-transfer-works). It starts from the original jacket every time. The two branches below explain why changing group Influence cannot pull the zipper along <sup>[deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L303)</sup>.
+
+```mermaid
+flowchart TD
+    A[Transferred displacement] --> B[Add the change in global Offset]
+    B --> C[Smooth across fitted edges]
+    C --> D[Scale by Fit Amount and falloff]
+    D --> E[Add to original fitted positions]
+    E --> F[Add group offsets to fitted vertices]
+    E --> G[Compute movement from the original fitted positions]
+    G --> H[Move eligible preserved vertices]
+    F --> I[Result before Blender modifiers]
+    H --> I
+    J[Original frozen positions] --> I
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
 ```
-c × 4^levels = t
-4^levels     = t / c
-levels       = log(t / c) / log(4)
-```
+<!-- Sources: elastic_fit/deformation.py:107-115, elastic_fit/deformation.py:258-303 -->
 
-`log` is the natural logarithm. Dividing by `log(4)` converts from base-e to base-4 (the change-of-base rule).
+### A four-vertex example
 
-**Worked example:**
+`check_deformation` builds a small numerical case with two fitted vertices, one follow target and one untouched vertex. This tests the calculator directly. The UI does not combine Preserve Group and exclusive mode. All four vertices start at `z = 0` <sup>[check_fit_contracts.py:25](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L25-L74) · [pipeline.py:135](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L135-L171)</sup>.
 
-A clothing mesh has 2,000 triangles. The target (Proxy Resolution) is 300,000.
+Choose one pass with a half blend, Fit Amount `0.5`, falloff weights `[1, 0.25]` and two neighbors. Keep global Offset at its initial `0.25`. Give the left fitted point a group weight of `1` and Influence `200%`. Follow Strength is `1`.
 
-```
-ratio  = 300,000 / 2,000 = 150
-levels = ln(150) / ln(4)
-       = 5.011 / 1.386
-       ≈ 3.61
-       → rounds to 4 subdivision levels
-```
+| Step | Left fitted point | Right fitted point | Why |
+|---|---:|---:|---|
+| Raw movement along `z` | 2 | 4 | The test supplies these two rows. |
+| Smooth once | 3 | 3 | Each takes half its own movement and half its neighbor’s. |
+| Multiply by Fit Amount | 1.5 | 1.5 | `3 × 0.5` |
+| Multiply by falloff | 1.5 | 0.375 | The right point keeps one quarter. |
+| Add group offset | 1.75 | 0.375 | Only the left fitted point gains `0.25`. |
 
-After 4 levels: `2,000 × 4⁴ = 2,000 × 256 = 512,000 triangles`.
+The preserved point is one unit from the left and three from the right. It takes three shares from the left and one from the right. Its final height is `(3 × 1.5 + 0.375) / 4 = 1.21875`. The untouched vertex stays at zero, even though the test connects it to a fitted neighbor <sup>[check_fit_contracts.py:34](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L34-L74)</sup>.
 
-The result exceeds 300,000 because we rounded up from 3.61. The function enforces `max(1, round(levels))` — at least 1 level is always applied if the mesh is below the target.
+Here is how the test computes the expected numbers independently of `evaluate`. `order` lets the test change the vertex numbers without changing their roles <sup>[check_fit_contracts.py:58](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L58-L74)</sup>.
 
-**Edge case:** If the mesh already meets the target (`ratio ≤ 1`), the function returns 0 and no subdivision modifier is added.
-
----
-
-## Inverse-distance weighted average
-
-**Where:** `pipeline._efit_transfer_displacements()`, `pipeline._efit_apply_preserve_follow()`
-
-Given a query point and several reference points with known values, the inverse-distance weighted average assigns higher influence to closer points.
-
-**Formula:**
-
-For reference points `P₁, P₂, ..., Pₙ` with values `V₁, V₂, ..., Vₙ` and distances `d₁, d₂, ..., dₙ` from the query point:
-
-```
-wᵢ = 1 / max(dᵢ, 0.00001)
-result = Σ(wᵢ × Vᵢ) / Σ(wᵢ)
-```
-
-The `0.00001` floor prevents division by zero when a query point coincides exactly with a reference point.
-
-**Worked example — BVH displacement transfer:**
-
-A clothing vertex is at position `(1.0, 0.0, 0.0)`. The nearest proxy face is a triangle with three vertices:
-
-```
-A: position=(0.8, 0.0, 0.0)  displacement=(0.01, 0.02, 0.0)  distance=0.20
-B: position=(1.1, 0.1, 0.0)  displacement=(0.02, 0.01, 0.0)  distance≈0.141
-C: position=(1.0, -0.1, 0.0) displacement=(0.015, 0.015, 0.0) distance=0.10
+```python
+left, right = (3.0, 3.0) if smooth else (2.0, 4.0)
+left *= amount
+right *= amount * (0.25 if proximity else 1.0)
+# The preserved vertex is 1 unit from the left and 3 from the right.
+follow = left if neighbors == 1 else (3 * left + right) / 4
+expected = before.copy()
+expected[list(order), 2] = [left + (0.25 if influence == 200 else 0.0), right, follow, 0]
 ```
 
-**Step 1 — Compute weights:**
-```
-wA = 1 / 0.20  = 5.0
-wB = 1 / 0.141 ≈ 7.09
-wC = 1 / 0.10  = 10.0
-Σw = 22.09
-```
-
-**Step 2 — Weighted average (x-component):**
-```
-avg_x = (5.0 × 0.01 + 7.09 × 0.02 + 10.0 × 0.015) / 22.09
-      = (0.050 + 0.142 + 0.150) / 22.09
-      = 0.342 / 22.09
-      ≈ 0.0155
-```
-
-Vertex C is closest (distance 0.1, weight 10.0) and contributes the most. Vertex A is farthest (distance 0.2, weight 5.0) and contributes the least.
-
----
+**Predict:** Change only Fit Amount to `0`. **Answer:** The four heights in role order are `[0.25, 0, 0, 0]`. If you see `0.0625` or another nonzero value on the preserved point, inspect which positions enter `_apply_follow`. It receives `fitted_positions`, not the final fitted rows from `coordinates` <sup>[deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L303)</sup>.
 
 ## Proximity falloff curves
 
-**Where:** `state._compute_proximity_weights()`, `state.PROXIMITY_CURVES`
+Falloff is a weight that reduces movement with distance. `PreparedFit.proximity_for` chooses one of two arrays. `_efit_transfer_displacements` measures both against the actual body, even with Hull Fit. Neither mode measures the current slider result <sup>[pipeline.py:63](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L63-L74) · [L319](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L319-L332) · [deformation.py:198](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L198-L203)</sup>.
 
-Proximity falloff reduces the fit displacement for vertices farther from the body. Given a vertex at distance `d` from the body surface, with `start` and `end` thresholds:
+Suppose a cuff starts `0.060` above a flat surface. The full wrap moves it `0.040` inward. Set Start Distance to `0.010` and End Distance to `0.030`. Ignore smoothing and offset changes.
 
-- `d ≤ start` → weight = 1.0 (full fit pull)
-- `d ≥ end` → weight = 0.0 (no fit pull)
-- `start < d < end` → weight is determined by the curve function applied to `t`:
+| Mode | Stored gap | Consequence | Source |
+|---|---:|---|---|
+| Pre-Fit | `0.060` | Beyond End, so the direct movement is zero. | `body_distances` [pipeline.py:322](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L322-L332) |
+| Post Shrinkwrap | `0.060 − 0.040 = 0.020` | Halfway between Start and End, before smoothing or Fit Amount. | `post_wrap_distances` [pipeline.py:322](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L322-L332) |
 
+`compute_proximity_weights` gives full weight at or below Start and zero at or above End. Between the endpoints, `t` is the fraction of the interval that the gap covers. Set `s = 1 − t`. For this cuff, `t = s = 0.5` <sup>[deformation.py:118](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L118-L131)</sup>.
+
+| Curve | Weight formula | Weight at `t = 0.25` | Weight at `t = 0.5` | Inward movement at midpoint and Fit Amount `0.75` |
+|---|---|---:|---:|---:|
+| Linear | `s` | 0.75 | 0.5 | 0.015 |
+| Smooth | `s² × (3 − 2s)` | 0.84375 | 0.5 | 0.015 |
+| Sharp | `s²` | 0.5625 | 0.25 | 0.0075 |
+| Root | `√s` | ≈ 0.8660 | ≈ 0.7071 | ≈ 0.0212 |
+
+For Linear, `0.040 × 0.75 × 0.5 = 0.015`. The new gap is `0.060 − 0.015 = 0.045`. This exceeds End, but the next calculation still uses `0.020` for Post Shrinkwrap. The weight scales the movement, not the starting position <sup>[deformation.py:198](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L198-L203) · [L271](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L271-L278) · [test_deformation.py:191](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L191-L211)</sup>.
+
+### When groups overlap
+
+```mermaid
+flowchart TD
+    A{Falloff enabled with distances?} -->|No| B[No falloff multiplier]
+    A -->|Yes| C{Tune Per Group and a nonempty list?}
+    C -->|No| D[Use the global rule]
+    C -->|Yes| E[Start every fitted row at weight 1]
+    E --> F[Replace positive members in list order]
+    F --> G[Last matching entry wins]
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
 ```
-t = (d - start) / (end - start)     t ∈ [0, 1]
-```
+<!-- Sources: elastic_fit/state.py:62-112, tests/test_deformation.py:257-282 -->
 
-The four curve functions:
+`_compute_proximity_group_weights` uses positive membership as a yes-or-no test. A weight of `0.01` still selects the whole rule. Unlisted fitted points keep weight `1`. A list with only blank or missing names also leaves all weights at `1`. An empty list uses the global rule instead <sup>[state.py:62](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L62-L112)</sup>.
 
-| Curve | Formula | Behavior |
-|-------|---------|----------|
-| LINEAR | `w = 1 - t` | Straight diagonal ramp |
-| SMOOTH | `s = 1 - t; w = s² × (3 - 2s)` | Ease-in/ease-out S-curve (Hermite smoothstep) |
-| SHARP | `w = (1 - t)²` | Fast falloff near the start, slow near the end |
-| ROOT | `w = √(1 - t)` | Slow falloff, stays near full effect for most of the range |
+In the sparse group test, vertex 2 belongs to A and B. At the midpoint, A uses Sharp and B uses Linear. Its direct movement before falloff is `8 × 0.5 = 4`. With B last it moves `2`. With A last it moves `1` <sup>[test_deformation.py:213](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L213-L266)</sup>.
 
-**Worked example:**
-
-Settings: `start = 0.01m`, `end = 0.05m`, curve = `SMOOTH`.
-
-For a vertex at distance `d = 0.03m`:
-
-```
-t = (0.03 - 0.01) / (0.05 - 0.01) = 0.02 / 0.04 = 0.5
-s = 1 - 0.5 = 0.5
-w = 0.5² × (3 - 2 × 0.5)
-  = 0.25 × 2.0
-  = 0.50
-```
-
-The vertex receives 50% of the full displacement. At `d = 0.02m`:
-
-```
-t = (0.02 - 0.01) / 0.04 = 0.25
-s = 0.75
-w = 0.75² × (3 - 2 × 0.75)
-  = 0.5625 × 1.5
-  = 0.84375
-```
-
-Nearly full effect — the SMOOTH curve eases in gently.
-
-**Curve comparison at t = 0.5:**
-
-| Curve | Weight at t=0.5 | Character |
-|-------|----------------|-----------|
-| LINEAR | 0.50 | Even transition |
-| SMOOTH | 0.50 | S-curve, same at midpoint but gentler at edges |
-| SHARP | 0.25 | Drops quickly |
-| ROOT | 0.71 | Stays high longer |
-
-**Per-group proximity:** When per-group tuning is enabled, each vertex group can have its own Start/End/Curve settings. Vertices not covered by any proximity group receive weight 1.0 (no falloff). When a vertex belongs to multiple groups, the last group in the list wins.
-
----
-
-## Adaptive displacement smoothing
-
-**Where:** `state._apply_disp_smoothing()`
-
-The smoother detects sharp creases (e.g. crotch, armpits) and blends displacement toward the local average, leaving smooth areas untouched.
-
-**Algorithm (per pass):**
-
-1. **Gradient computation:** For each fitted vertex, compute the maximum Euclidean distance between its displacement and the displacement of each edge neighbor.
-2. **Threshold:** `threshold = max(median_gradient × thresh_mult, 0.0001)`. The median is robust against outliers.
-3. **Blend factor:** If `gradient ≤ threshold`: `blend = ds_min`. Otherwise: `blend = ds_min + (ds_max - ds_min) × clamp((gradient - threshold) / threshold, 0, 1)`.
-4. **Blend:** `new_disp = old_disp × (1 - blend) + neighbor_avg × blend`.
-
-**Implementation details:**
-
-The numpy implementation pre-builds COO (Coordinate) edge index arrays, computes norms in batch, and scatters to both endpoints using `np.maximum.at` (required because a vertex with degree > 1 appears multiple times, and vectorized assignment would only keep the last write). A double-buffer ping-pong avoids per-pass array allocation.
-
-**Worked example — one pass on a row of 5 vertices:**
-
-Vertices v0–v4 in a line, displacements (x-axis only):
-
-```
-d0=0.10  d1=0.11  d2=2.50  d3=0.12  d4=0.10
-```
-
-Vertex v2 is at a crease — much larger displacement than neighbors.
-
-**Step 1 — Gradient (max diff to neighbors):**
-```
-g0 = |0.10 - 0.11| = 0.01
-g1 = max(0.01, |0.11 - 2.50|) = max(0.01, 2.39) = 2.39
-g2 = max(|2.50 - 0.11|, |2.50 - 0.12|) = max(2.39, 2.38) = 2.39
-g3 = max(|0.12 - 2.50|, |0.12 - 0.10|) = max(2.38, 0.02) = 2.38
-g4 = |0.10 - 0.12| = 0.02
-```
-
-**Step 2 — Median and threshold:**
-```
-Sorted: [0.01, 0.02, 2.38, 2.39, 2.39]
-Median = 2.38
-Threshold = 2.38 × 2.0 = 4.76   (using default thresh_mult=2.0)
-```
-
-**Step 3 — Blend factors:**
-
-All gradients are below 4.76, so every vertex blends at `ds_min = 0.05` (barely).
-
-This seems counterintuitive — v2 has a giant displacement but only 5% blend? That is the point. The first pass uses the full field including the spike. The median is dominated by the crease vertices. After several passes, the spike gradually diffuses: each pass re-computes the gradient on the smoothed values from the previous pass. As the spike shrinks, the median drops, the threshold drops, and blend strength increases. With 15 passes (default), the crease resolves gradually rather than being flattened in one harsh step.
-
-**Why median instead of mean?** The mean is easily skewed by outliers. One sharp spike raises the mean and sets the threshold too high, preventing smoothing where it is needed. The median is stable even when 10% of vertices are at a crease.
-
----
+Tune Per Group alone has no update callback. Change Fit Amount and return it to its previous value to evaluate the new choice. For edits to the actual vertex memberships, start a fresh fit. The [cache key](Pipeline-Module#search-selection-and-reuse) does not track individual weight edits <sup>[properties.py:493](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L493-L553) · [state.py:90](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L90-L112)</sup>.
 
 ## Offset fine-tuning
 
-**Where:** `pipeline._efit_apply_offset_tuning()`, `preview._efit_preview_update()`
+A normal points perpendicular to a surface. The calculator uses the outward body normal at the original position. Treat outward as positive. Start with a flat surface, no smoothing, full Fit Amount and no falloff <sup>[pipeline.py:246](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L246-L259) · [L319](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L319-L332)</sup>.
 
-Each offset group has an **Influence** value (0–1000%). The formula:
+| Adjustment | Formula along the normal | Example | Source |
+|---|---|---|---|
+| Global Offset | `current − initial` | `0.006 − 0.004 = +0.002` | `evaluate` before smoothing [deformation.py:262](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L262-L267) |
+| Extra group offset | `initial × (Influence / 100 − 1) × member weight` | `0.004 × (1.50 − 1) × 0.5 = +0.001` | `evaluate` after direct movement [deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L293) |
 
-```
-mult_delta = influence / 100 - 1.0
-adjustment = body_normal × base_offset × mult_delta × vg_weight
-```
+Together they add `0.003` outward relative to the original wrap. If Fit Amount drops to `0.5`, the global change contributes `0.001` instead. The group still contributes `0.001`. Compare each result with the same Fit Amount before you changed the offsets <sup>[deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L293)</sup>.
 
-| Influence | `mult_delta` | Effect |
-|-----------|-------------|--------|
-| 0% | -1.0 | Vertex pulled flush to body (gap removed) |
-| 50% | -0.5 | Gap halved |
-| 100% | 0.0 | No change (neutral) |
-| 150% | +0.5 | Gap is 1.5× |
-| 200% | +1.0 | Gap doubled |
-| 500% | +4.0 | Gap is 5× the base offset |
-
-**Worked example:**
-
-`base_offset = 0.01` (1 cm gap), `influence = 50`, body normal at the vertex = `(0, 0, 1)`.
-
-```
-mult_delta = 50 / 100 - 1.0 = -0.5
-```
-
-For a vertex with full weight in the group (`w = 1.0`):
-```
-adjustment = (0, 0, 1) × 0.01 × (-0.5) × 1.0 = (0, 0, -0.005)
-```
-
-The vertex moves 0.005 units closer to the body — half the gap is removed.
-
-For a vertex at the edge of the group (`w = 0.4`):
-```
-adjustment = (0, 0, 1) × 0.01 × (-0.5) × 0.4 = (0, 0, -0.002)
-```
-
-Only 40% of the adjustment is applied, creating a smooth transition at group boundaries.
-
----
+Group adjustments add together. At `100%` Influence the extra is zero. At `0%`, the group subtracts its weighted share of the initial Offset. If the initial Offset was zero, no group adjustment can change the result. In exclusive mode, edit Influence in Groups to Fit, not Offset Fine Tuning <sup>[deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L293) · [panels.py:295](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L295-L315) · [test_deformation.py:130](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L130-L149)</sup>.
 
 ## Preserve group follow
 
-**Where:** `pipeline._efit_apply_preserve_follow()`, `preview._efit_preview_update()`
+Preserve-follow moves a preserved vertex with nearby fitted vertices. It uses their **original** positions to choose neighbors. The search returns [fitted rows](Pipeline-Module#how-the-rows-stay-aligned). An edge between the points is not required <sup>[deformation.py:93](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L93-L115) · [test_deformation.py:39](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L39-L70)</sup>.
 
-After all fitted vertices are placed, preserved vertices are moved to gently follow nearby fitted areas, preventing a hard seam at the preserve boundary.
-
-**Algorithm:**
-
-1. Build a KDTree of fitted vertices in rest-pose space (not deformed space — this keeps the tree stable across slider changes).
-2. For each preserved vertex, find the K nearest fitted vertices.
-3. Compute an inverse-distance weighted average of their displacements.
-4. Apply scaled by `follow_strength`.
-
-**Formula:**
-
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"actorBkg":"#2d333b","actorBorder":"#6d5dfc","actorTextColor":"#e6edf3","actorLineColor":"#8b949e","signalColor":"#8b949e","signalTextColor":"#e6edf3","background":"#161b22"}}}%%
+sequenceDiagram
+    autonumber
+    participant Z as Preserved zipper point
+    participant N as Neighbor search
+    participant M as Fitted movement before group offsets
+    Z->>N: Find two neighbors at original positions
+    N-->>Z: Distances 0.010 and 0.030
+    Z->>M: Read the two fitted rows
+    M-->>Z: Inward movements 0.004 and 0.008
+    Z->>Z: Average to 0.005 and apply strength 0.5
 ```
-for each preserved vertex vi:
-    for each of K nearest fitted neighbors ni:
-        disp_ni = current_pos[ni] - rest_pos[ni]     # how far the neighbor moved
-        w_ni    = 1 / max(distance_to_ni, 0.0001)    # inverse distance weight
-    avg_disp = Σ(w × disp) / Σ(w)
-    new_pos  = rest_pos[vi] + avg_disp × follow_strength
+<!-- Sources: elastic_fit/deformation.py:38-90, elastic_fit/deformation.py:107-115, tests/test_deformation.py:39-70 -->
+
+The closer neighbor has three times the weight. The average is `(3 × 0.004 + 0.008) / 4 = 0.005` inward. At Follow Strength `0.5`, the zipper moves `0.0025`. A group offset on the cloth does not enter the average. A global Offset change can enter it <sup>[deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L303) · [suite_fit_pipeline.py:432](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L432-L462)</sup>.
+
+## How the suggested movement is calculated
+
+The preceding examples start with a known displacement. If that number is already wrong, inspect the proxy first. If the number changes unexpectedly between `adjusted` and `smoothed`, inspect the fitted edges <sup>[pipeline.py:319](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L319-L332) · [deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L267)</sup>.
+
+### Subdivision level calculation
+
+`_prepare_clothing_proxy` counts `max(0, corners − 2)` triangles per face. `_calc_subdivisions` estimates fourfold growth per level for a mesh of four-sided faces. With 20,000 triangles and a target of 100,000, the ratio is 5. Rounding `log₄(5)` selects one level, about 80,000 triangles. Two levels would give about 320,000. Proxy Resolution is a target, not a minimum <sup>[pipeline.py:85](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L85-L110) · [state.py:21](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L21-L33)</sup>.
+
+### Exact matches and weighted averages
+
+When the original positions match the first proxy positions in order and every fitted vertex belongs to a face, each takes its own `after − before`. A corner at height `0.02` that lands at zero gets `−0.02`, even if a nearby corner moves farther <sup>[pipeline.py:262](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L262-L282) · [suite_proxy_hull.py:309](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L309-L339)</sup>.
+
+Otherwise `_proxy_displacements` finds the nearest face before the wrap. An exact corner supplies its own movement. For other positions the code weights each corner by inverse distance. At distances `0.01`, `0.02`, `0.02`, the weights are `100`, `50`, `50`. If only the first corner moves by `0.008`, the result is `100 × 0.008 / 200 = 0.004`. A corner closer to preserved fabric contributes zero movement but still counts in the denominator <sup>[pipeline.py:210](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L210-L225) · [L283](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L283-L316)</sup>.
+
+### Adaptive displacement smoothing
+
+`PreparedFit._smooth` averages **movement**, not position, across fitted edges. A point that moves `0.010` inward has neighbors that average `0.004` inward. With a blend of `0.25`, one pass gives `0.75 × 0.010 + 0.25 × 0.004 = 0.0085`. Each pass reads the preceding pass. An isolated point keeps its movement <sup>[deformation.py:217](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L217-L244)</sup>.
+
+To choose the blend, the code finds the largest difference in movement across the edges at each fitted point. It uses the length of the difference vector. Isolated points contribute zero. Suppose the median is `0.002` and Gradient Threshold is `2`. The threshold is `0.004`. A difference of `0.006` lies halfway from that threshold to twice the threshold. The blend is halfway between Min Smooth Blend and Max Smooth Blend <sup>[deformation.py:223](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L223-L244)</sup>.
+
+## Formulas and edge cases
+
+| If you see… | Inspect this rule | Source |
+|---|---|---|
+| A reversed or zero falloff interval | `compute_proximity_weights` uses `t = clip((distance − Start) / max(End − Start, 0.0001), 0, 1)`. The Start test wins if both endpoint tests apply. | [deformation.py:118](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L118-L131) · [test_deformation.py:295](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L295-L305) |
+| A very near neighbor | Transfer uses `1 / max(distance, 0.00001)` after the exact match test. Follow uses `1 / max(distance, 0.0001)` and caps the count at the fitted population. | `_proxy_displacements` [pipeline.py:299](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L299-L316) and `_PreserveFollow.apply` [deformation.py:38](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L38-L115) |
+| Tiny movement disappears | Follow skips the average if `abs(dx) + abs(dy) + abs(dz) < 1e-7` before strength. Group offsets skip `abs(Influence / 100 − 1) < 0.0001`. | `_MathutilsFollow.apply`, `_BatchFollow.apply` [deformation.py:59](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L59-L90) and `evaluate` [deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L293) |
+| Smoothing on a nearly flat patch | `_smooth` uses `max(median × Gradient Threshold, 0.0001)`. It uses Min up to that value, then interpolates linearly to Max at twice that value. | [deformation.py:223](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L223-L244) |
+| A different first fit at high precision | `evaluate(initial_fit=True)` rounds fitted positions through `float32` before and after group offsets. Live calculation skips both conversions. Follow reads the positions before group offsets. | [deformation.py:271](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L271-L303) · [test_deformation.py:151](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L151-L169) |
+| No new proxy triangles | `_calc_subdivisions` returns zero at or above target. Below target it returns at least one level. A nonpositive input count returns one. | [state.py:21](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L21-L33) |
+
+## Examples in the tests
+
+From the repository root with NumPy and pytest installed, run the curve cases:
+
+```sh
+python -m pytest tests/test_deformation.py::test_proximity_endpoints_and_midpoint_have_independent_curve_expectations
 ```
 
-**Worked example:**
+**Exercise:** Suppose a change accidentally makes Smooth use Linear. Would a midpoint test catch it? **Answer:** No. Both return `0.5`. The quarter-point case expects `0.84375`, not `0.75`. Keep that independent expected number when you change a curve <sup>[test_deformation.py:191](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L191-L202)</sup>.
 
-A preserved vertex at rest-pose `(1.0, 0.0, 0.0)`, `follow_neighbors = 3`, `follow_strength = 1.0`.
+For overlapping groups, compare `test_overlapping_offsets_accumulate_and_neutral_influence_changes_nothing` with `test_proximity_groups_follow_sparse_rows_and_last_group_wins`. For a mismatch between the first fit and Preview, compare `test_initial_fit_preserves_float32_mesh_boundaries` with Blender’s `check_falloff_modes` <sup>[test_deformation.py:130](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L130-L169) · [L257](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L257-L266) · [suite_proximity.py:392](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proximity.py#L392-L450)</sup>.
 
-The 3 nearest fitted vertices in rest-pose space:
+## Related pages
 
-```
-v10: rest=(0.9, 0.0, 0.0)  dist=0.10  displacement=(0.05, 0.02, 0.0)
-v11: rest=(1.0, 0.1, 0.0)  dist=0.10  displacement=(0.05, 0.01, 0.0)
-v12: rest=(1.2, 0.0, 0.0)  dist=0.20  displacement=(0.04, 0.02, 0.0)
-```
-
-**Step 1 — Weights:**
-```
-w10 = 1/0.10 = 10.0
-w11 = 1/0.10 = 10.0
-w12 = 1/0.20 = 5.0
-Σw = 25.0
-```
-
-**Step 2 — Weighted average displacement (x-component):**
-```
-avg_x = (10.0 × 0.05 + 10.0 × 0.05 + 5.0 × 0.04) / 25.0
-      = (0.50 + 0.50 + 0.20) / 25.0
-      = 0.048
-```
-
-**Step 3 — Apply:**
-```
-new_pos_x = 1.0 + 0.048 × 1.0 = 1.048
-```
-
-With `follow_strength = 0.5`, the preserved vertex would only move half as far (1.024).
-
-**Why rest-pose positions for KDTree insertion?** If deformed positions were used, the KDTree would need to be rebuilt every slider change (because fitted vertices move). Using rest-pose positions means the tree is built once and cached — the spatial relationship between vertices stays constant.
+- [Fitting Pipeline](Fitting-Pipeline): identify the surface that supplies the movement.
+- [Pipeline Module](Pipeline-Module): match each weight and normal to a vertex.
+- [Properties](Properties): look up slider ranges and defaults.
+- [Live Preview](Live-Preview): distinguish calculated coordinates from visible Blender effects.

@@ -1,314 +1,160 @@
-# Live Preview
+# Debug a Preview without losing the starting shape
 
-After a fit runs, the add-on enters *preview mode*. In preview mode, every slider change in the panel instantly updates the mesh in the 3D view without re-running the full fit. This page explains how that works.
+Save a separate copy before experimenting. Preview writes to the real clothing mesh. A slider change can overwrite a hand edit. Cancel restores the starting positions, but it does not undo every change to the object <sup>[preview.py:33](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L33-L45) · [fit_session.py:315](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L315-L330)</sup>.
 
----
+Suppose a shoulder point starts at `x = 10` and its proposed movement is `−8`. Ignore other adjustments. At Fit Amount `0.25`, the point lands at `8`. At `0.75`, it lands at `4`, not `2`. `PreparedFit.evaluate` starts each calculation with a copy of the originals. The previous answer is not an input <sup>[deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L278)</sup>.
 
 ## What triggers a preview update?
 
-Blender properties can have an `update=` argument. When the property value changes — whether the user drags a slider or types a value — Blender calls that function immediately.
+The modifier trace below follows [Classic at `8703a75`](https://github.com/VRC-Staples/Elastic-Clothing-Fit/tree/8703a75f6d1c2428a0319d0dfc844d065dfcd23d). On `dev`, only full Classic fits without rigid details use live smoothing modifiers. Exclusive fits, [rigid details](Avatar-Tools#keep-a-bow-from-flattening) and [Constrained](Constrained-Fit#where-the-two-paths-diverge) smooth a temporary copy. Start with [`strategy_for`](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/f389c49feca022f052732518d4eac12b12cb0281/elastic_fit/fit_strategy.py#L8-L51) and [`FitSession.adjust`](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/f389c49feca022f052732518d4eac12b12cb0281/elastic_fit/fit_session.py#L80-L115).
 
-In `properties.py`, the main fit sliders all point to the same shim callback:
+A callback is a function Blender calls when a property changes. The add-on separates changes to the vertex coordinates from changes to Blender effects. Start with the row that matches your control <sup>[properties.py:21](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L21-L34)</sup>.
+
+| Change | What to expect | Source |
+|---|---|---|
+| Fit Amount, Offset, falloff settings, Smooth Passes or follow controls | `_efit_preview_update` calculates and writes new positions. | [properties.py:335](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L335-L355) · [L426](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L426-L545) · [preview.py:16](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L16-L57) |
+| Group Influence | `_on_offset_group_influence_update` requests the same calculation. It does not rebuild the proxy. | [preview.py:91](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L91-L117) · [deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L293) |
+| Elastic Strength, Elastic Iterations or Laplacian controls | `_on_smooth_mod_update` changes Preview smoothing, not the base positions. | [properties.py:381](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L381-L421) · [preview.py:74](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L74-L88) |
+| Tune Per Group | No update callback. Change Fit Amount and return it to its old value to recalculate. | `EFitProperties.use_proximity_group_tuning` [properties.py:544](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L544-L553) and `_get_proximity_weights` [state.py:90](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L90-L112) |
+| Body, clothing, Proxy Resolution, Hull Fit, Preserve UVs or fit membership | End this Preview and start a new fit. These choices belong to preparation. | `_draw_mesh_pickers`, `_draw_fit_settings` and group controls [panels.py:55](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L55-L69) · [L131](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L131-L143) · [L200](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L200-L214) · [L295](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L295-L315) |
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"actorBkg":"#2d333b","actorBorder":"#6d5dfc","actorTextColor":"#e6edf3","actorLineColor":"#8b949e","signalColor":"#8b949e","signalTextColor":"#e6edf3","background":"#161b22"}}}%%
+sequenceDiagram
+    autonumber
+    participant P as Property callback
+    participant S as fit_session
+    participant F as PreparedFit
+    participant M as Clothing mesh
+    P->>S: current(context)
+    S-->>P: Bound clothing and session
+    P->>S: Check vertex order, edges and owned effects
+    P->>F: Evaluate settings and proximity weights
+    F-->>P: All positions in jacket order
+    P->>M: foreach_set and update
+```
+<!-- Sources: elastic_fit/preview.py:16-57, elastic_fit/fit_session.py:137-174, elastic_fit/saved_fit.py:84-106, elastic_fit/deformation.py:258-303 -->
+
+### Where the session starts
+
+`fit_session.start` records the selection and mode. It switches to Object Mode, records UVs if requested and calls `prepare_fit`. UVs are texture coordinates at face corners. `start` evaluates the first fit before it exposes a live session to callbacks <sup>[fit_session.py:64](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L64-L99) · [state.py:36](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L36-L60)</sup>.
+
+The next steps use an `ExitStack`. Each `rollback.callback(...)` registers work to undo if setup fails. This excerpt starts after the calculation and before `_publish` <sup>[fit_session.py:83](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L83-L99)</sup>.
 
 ```python
-fit_amount: FloatProperty(
-    ...
-    update=_on_preview_prop_update,
-)
+with saved_fit.stage_preview(cloth, prepared.originals, rollback, track_uvs=bool(saved_uvs)) as layout:
+    rollback.callback(_write_coordinates, mesh, prepared.originals, saved_uvs)
+    _write_coordinates(mesh, coordinates, saved_uvs)
+    _restore_selection(context, (cloth,), cloth, "OBJECT")
+    smoothing = PreviewSmoothing(preparation.preserve_name)
+    owned, obsolete = smoothing.stage(cloth, settings, rollback)
 ```
 
-The shim in `properties.py` delegates to the handler registry:
+`_publish` binds the scene and clothing to the window manager. `_Preview` keeps the [Prepared fit](Pipeline-Module#what-stays-after-preparation), smoothing, UV snapshot, mesh identity and layout. `smoothing.finish` removes obsolete effects. `rollback.pop_all()` disarms the rollback after success <sup>[fit_session.py:28](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L28-L48) · [L88](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L88-L131) · [preview_smoothing.py:118](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L118-L126)</sup>.
 
-```python
-def _on_preview_prop_update(self, context):
-    state.call_handler('preview_prop_update', self, context)
+To investigate a failed second fit, start at `fail_publish` in the Blender suite. It raises after the new positions and smoothing exist. The test expects the previous coordinates, row markers and smoothing to survive. It also expects no live Preview <sup>[suite_fit_pipeline.py:261](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L261-L296)</sup>.
+
+### Where a slider update can stop
+
+`_efit_preview_update` first skips a nested call or a missing session. `current(context)` looks for the scene that started the fit. `_bound_clothing` compares mesh identity and vertex count. It does not search by the object’s display name <sup>[preview.py:16](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L16-L25) · [fit_session.py:137](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L137-L174)</sup>.
+
+```mermaid
+flowchart TD
+    A[Fit Amount changed] --> B{Already updating or no matching session?}
+    B -->|Yes| C[Return without a write]
+    B -->|No| D{Clothing outside Edit Mode?}
+    D -->|No| E[Report a conflict before the write]
+    D -->|Yes| F{Point order and edges still match?}
+    F -->|No| E
+    F -->|Yes| G{Original Preview modifiers still present?}
+    G -->|No| E
+    G -->|Yes| H[Evaluate and write all coordinates]
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
 ```
+<!-- Sources: elastic_fit/preview.py:16-68, elastic_fit/fit_session.py:137-174, elastic_fit/saved_fit.py:84-106, elastic_fit/preview_smoothing.py:60-71 -->
 
-The real callback in `preview.py`:
+Use these breakpoints to distinguish a refused write from a correct result that looks wrong:
 
-```python
-def _on_preview_prop_update(self, context):
-    if state._efit_cache:               # only act if a preview is active
-        _efit_preview_update(context)
-```
+1. In `current`, inspect the scene, clothing and `preview.mesh_identity`. Renaming the clothing object does not transfer its Preview to a different object with the old name <sup>[suite_fit_pipeline.py:399](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L399-L411)</sup>.
+2. In `PreviewLayout.require`, compare point order and edge endpoints. A rewired edge can invalidate [smoothing neighbors](Math-Reference#adaptive-displacement-smoothing) without changing the vertex count <sup>[saved_fit.py:84](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L84-L106) · [suite_fit_pipeline.py:1077](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L1077-L1105)</sup>.
+3. In `_efit_preview_update`, stop just before `foreach_set`. Compare `coordinates[vi]` with `prepared.originals[vi]`. For a fitted vertex, inspect the weight at `prepared.row_of_vertex[vi]` if `weights` exists. These are [different indices](Pipeline-Module#how-the-rows-stay-aligned) <sup>[preview.py:33](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L33-L45) · [deformation.py:177](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L177-L185)</sup>.
+4. If the callback reports a conflict, inspect `state._efit_last_error`. `_report_preview_conflict` prints a repeated message only when it changes. The `finally` block clears the update flag <sup>[preview.py:9](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L9-L22) · [L55](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L55-L68)</sup>.
 
-`state._efit_cache` being non-empty is the signal that a preview is active. If you move a slider before fitting anything, the callback fires but does nothing.
-
-The smooth modifiers have a different callback (`_on_smooth_mod_update`) because they control live modifiers on the object, not vertex positions. Offset group changes, proximity group changes, and proximity group name changes each have their own callbacks. All of them ultimately call `_efit_preview_update(context)`.
-
----
-
-## The re-entrant guard
-
-When `_efit_preview_update` writes new vertex positions to the mesh, this can trigger property update callbacks again. Without a guard, this would cause infinite recursion.
-
-```python
-def _efit_preview_update(context):
-    if state._efit_updating:
-        return              # already running — bail out
-    state._efit_updating = True
-    try:
-        # ... do the work ...
-    except Exception as exc:
-        state._efit_last_error = str(exc)
-        print(f"[ECF] preview update failed: {exc}")
-        traceback.print_exc()
-    finally:
-        state._efit_updating = False    # always reset
-```
-
-The `finally` block ensures the flag is always cleared, even if an exception occurs. Without it, a single error would permanently lock the preview.
-
-`state._efit_last_error` persists the last exception message so it can be inspected in the Blender Python console after the fact — you don't need to reproduce the error. The `[ECF]` prefix makes all add-on error lines grep-able.
-
----
-
-## What `_efit_preview_update` does
-
-The function performs a fast version of the fitting pipeline using only the cached data, skipping the expensive parts (proxy creation, subdivision, shrinkwrap, BVH). Everything is written into a single numpy buffer and committed with one `foreach_set` call.
-
-### Step 1 — Apply offset delta
-
-When you move the Offset slider, the add-on does not re-run shrinkwrap. Instead it adjusts each vertex along the cached body surface normal using a single vectorised ndarray operation:
-
-```python
-offset_delta = p.offset - c.get('original_offset', p.offset)
-
-if offset_delta != 0.0:
-    adjusted = cloth_displacements + cloth_body_normals * offset_delta
-else:
-    adjusted = cloth_displacements
-```
-
-`cloth_displacements` and `cloth_body_normals` are both `np.ndarray (N_fitted, 3)`. The addition broadcasts `offset_delta` across all rows in a single C-level operation. `original_offset` is the offset value that was active when the fit first ran. If the original fit used 0.005 and you drag to 0.010, `offset_delta = 0.005`, and every fitted vertex gets pushed 0.005 further along its cached body normal. This makes the offset slider feel instantaneous.
-
-### Step 2 — Re-run adaptive displacement smoothing
-
-```python
-smoothed = state._smooth_displacements(
-    adjusted_displacements, fitted_indices, cloth_adj, p)
-```
-
-This uses the same algorithm as the initial fit (see [Math Reference — Adaptive displacement smoothing](Math-Reference#adaptive-displacement-smoothing)). The numpy implementation with double-buffered ping-pong arrays runs fast enough for interactive use.
-
-### Step 3 — Recompute proximity weights
-
-If Proximity Falloff is enabled, weights are recomputed from the cached body distances using the current slider values:
-
-```python
-if p.use_proximity_falloff:
-    if p.use_proximity_group_tuning and len(p.proximity_groups) > 0:
-        proximity_weights = state._compute_proximity_group_weights(
-            cloth, p.proximity_groups, cloth_body_distances, fitted_indices,
-            vg_membership=c.get('vg_membership'))
-    else:
-        proximity_weights = state._compute_proximity_weights(
-            cloth_body_distances, fitted_indices,
-            p.proximity_start, p.proximity_end, p.proximity_curve)
-```
-
-This happens live on every slider drag — the proximity sliders and per-group overrides are fully reactive during preview.
-
-### Step 4 — Write smoothed positions to numpy buffer
-
-Positions are written into a numpy buffer using vectorised operations, not a per-vertex Python loop:
-
-```python
-n_verts = len(cloth.data.vertices)
-co_buf  = np.empty(n_verts * 3, dtype=np.float64)
-cloth.data.vertices.foreach_get("co", co_buf)
-
-fi_arr      = np.array(fitted_indices, dtype=np.int32)
-orig_arr    = all_originals[fi_arr]                   # (N_fitted, 3) — rest-pose positions
-smooth_arr  = smoothed_arr                            # (N_fitted, 3) — smoothed displacements
-pw_arr      = proximity_weight_arr                    # (N_fitted,) float — falloff weights
-
-fitted_pos = orig_arr + smooth_arr * fit * pw_arr[:, None]
-
-co_view = co_buf.reshape(-1, 3)
-co_view[fi_arr] = fitted_pos
-```
-
-`all_originals[fi_arr]` is always the rest-pose positions — the formula starts fresh from the original every time, never accumulating on top of the current position.
-
-### Step 5 — Snapshot pre-offset positions
-
-If offset tuning or preserve-follow is needed, the pre-offset positions are kept as a positional ndarray extracted directly from the buffer:
-
-```python
-_co_3 = co_buf.reshape(-1, 3)
-_fi_arr = np.array(fitted_indices, dtype=np.int32)
-pre_offset_positions = _co_3[_fi_arr]   # (N_fitted, 3) ndarray — indexed by position, not vertex index
-```
-
-`pre_offset_positions[i]` corresponds to `fitted_indices[i]` — it is a **positional** index, not a vertex index. No additional mesh read is needed — the buffer already holds the smoothed result.
-
-### Step 6 — Accumulate offset tuning into buffer
-
-Offset group deltas are added directly to `co_buf`:
-
-```python
-for vi, w in weights.items():
-    n     = cloth_body_normals[vi]
-    delta = original_offset * mult_delta * w
-    co_buf[base]     += n.x * delta
-    co_buf[base + 1] += n.y * delta
-    co_buf[base + 2] += n.z * delta
-```
-
-### Step 7 — Accumulate preserve-follow into buffer
-
-Preserved vertex positions are computed and written into `co_buf`. The KDTree (`kd_follow`) is lazily built on the first call and cached for subsequent updates.
-
-### Step 8 — Single write and redraw
-
-```python
-cloth.data.vertices.foreach_set("co", co_buf)
-cloth.data.update()
-for area in context.screen.areas:
-    if area.type == 'VIEW_3D':
-        area.tag_redraw()
-```
-
-All modifications (smoothing, offset, preserve-follow) are committed in one `foreach_set` call, followed by `cloth.data.update()` and viewport redraw tagging.
-
----
+With developer mode active, the console’s `[ECF] tick` line separates calculation from the mesh write. `prox` measures proximity weights, `smooth` measures displacement smoothing, `preserve` measures follow and `fset` covers the write and mesh update. Do not attribute the whole tick to neighbor search <sup>[preview.py:25](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L25-L53) · [deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L303)</sup>.
 
 ## Live smooth modifiers
 
-Shape correction and extra smoothing use real Blender modifiers that update live during preview:
+A modifier is a Blender effect on an object. The base mesh stores positions. The evaluated mesh shows the result after effects. The Blender suite reads both in `_base_coordinates` and `_evaluated_coordinates` <sup>[suite_fit_pipeline.py:240](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L240-L249) · [L753](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L753-L789)</sup>.
 
-```python
-def _sync_preview_modifiers(cloth, p, has_preserve, preserve_name):
-```
+| To isolate… | Change this control | Source |
+|---|---|---|
+| Displacement smoothing in Python | Set Smooth Passes to `0`. This changes the calculated movement. | `PreparedFit._smooth` [deformation.py:217](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L217-L244) |
+| Corrective smoothing in Blender | Set Elastic Iterations to `0`. Its default is `10`. | `EFitProperties.smooth_iterations` [properties.py:391](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L391-L406) |
+| The independent Laplacian effect | Turn off Laplacian Smooth. If both Blender effects are off, Preview creates neither. | `PreviewSmoothing.stage` [preview_smoothing.py:83](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L83-L117) |
 
-**Corrective Smooth (`EFit_Smooth`):** Added when `smooth_iterations > 0`. Uses `SIMPLE` smooth type. If a preserve group is active, the modifier is assigned that group with `invert_vertex_group = True` so it only affects fitted vertices.
+At startup, `is_previous_smoothing` requires a recognized name and matching modifier type. For example, a corrective modifier named `EFit_Smooth` qualifies. A name that starts with `EFit_` alone does not. Replace Previous defaults to on. If you need an old effect, turn replacement off before fitting. The fit then stops on a collision. Renaming an effect can turn it into a [Fit blocker](Troubleshooting#fit-blockers) <sup>[properties.py:438](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L438-L442) · [preview_smoothing.py:36](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L36-L52) · [fit_session.py:57](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L57-L68)</sup>.
 
-**Laplacian Smooth (`EFit_Laplacian`):** Added when `post_laplacian` is True. Uses `volume_preserve = True` and `use_normalized = True`. Same preserve group handling as above.
+During Preview, `resolve` looks for the exact effects the session created. `_OwnedModifier.matches` compares the name, type, Blender address and persistent identifier when available. A replacement with the same name and type is not a safe substitute. A separate `EFit_Smooth` added during Preview can survive both Apply and Remove Fit <sup>[preview_smoothing.py:19](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L19-L33) · [L60](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L60-L81) · [suite_fit_pipeline.py:757](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L757-L808)</sup>.
 
-Both modifiers are created during the initial fit and updated live when their sliders change via `_on_smooth_mod_update`. Setting `smooth_iterations` to 0 removes the corrective smooth modifier entirely.
-
----
+If Preview reports a changed effect, use Apply or Cancel to see the expected name. Free that name if another modifier occupies it. Restore the original modifier’s name. If the original is gone, undo back to before Fit or reopen your backup. Do not delete other modifiers to clear the warning. See [Preview smoothing changed](Troubleshooting#preview-smoothing-changed) <sup>[panels.py:456](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L456-L483) · [suite_fit_pipeline.py:811](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L811-L850)</sup>.
 
 ## When preview mode ends
 
-### Apply
+| Action | Positions and effects | What remains | Source |
+|---|---|---|---|
+| Apply | Keep fitted positions and bake the owned smoothing into them. Remove those effects. | A Saved fit for Remove Fit | `apply` [fit_session.py:276](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L276-L298) |
+| Cancel | Remove the owned effects and restore the start of this attempt. | No Saved fit for this attempt. No recovery of effects that Replace Previous removed. | `cancel` and `_write_originals` [fit_session.py:315](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L315-L330) · [L192](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L192-L197) |
+| Remove Fit | In Object Mode, restore the matching Saved fit’s coordinates. Leave all modifiers alone. | No Saved fit after success | `remove` [fit_session.py:333](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L333-L341) and `restore_coordinates` [saved_fit.py:177](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L177-L197) |
+| Load, Undo or Redo | Retire the live session. The handlers do not call Cancel. | The file or history state can still contain a Saved fit or modifiers. | `_efit_session_cleanup_on_load` and `_efit_retire_preview_after_undo` [__init__.py:93](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/__init__.py#L93-L105) · [L187](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/__init__.py#L187-L194) · [check_application.py:84](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_application.py#L84-L103) |
 
-`EFIT_OT_preview_apply.execute()`:
+```mermaid
+flowchart TD
+    A[Untouched jacket] -->|Fit| B[First Preview]
+    B -->|Cancel| A
+    B -->|Apply| C[Applied jacket with one Saved fit]
+    C -->|Remove Fit on matching mesh| A
+    C -->|Start a second fit successfully| D[Second Preview based on the applied jacket]
+    D -->|Cancel| E[Applied jacket without the earlier Saved fit]
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
+```
+<!-- Sources: elastic_fit/saved_fit.py:117-141, elastic_fit/fit_session.py:276-341, tests/blender_suites/suite_fit_pipeline.py:1200-1234 -->
 
-1. Applies `EFit_Smooth` modifier (bakes into mesh).
-2. Applies `EFit_Laplacian` modifier (bakes into mesh).
-3. Restores UVs if they were saved.
-4. Clears `state._efit_cache` → exits preview mode.
-5. Resets `fit_mode`, `use_exclusive_mode`, and `ui_tab` to defaults.
+**Exercise:** Apply a loose fit. Start a tighter fit on the same jacket and cancel it. Can Remove Fit restore the untouched garment? **Answer:** No. A successful second start replaces the first Saved fit. Cancel writes the loose shape and discards the second record. Keep separate files if you need both restore points. `_check_refit_after_apply` compares the positions and markers at each step <sup>[suite_fit_pipeline.py:1200](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L1200-L1234)</sup>.
 
-Note: `state._efit_originals` is NOT cleared — the saved positions remain so Remove Fit can still restore the mesh.
+### Why Apply can fail without closing Preview
 
-### Cancel
+Baking means turning a modifier’s effect into vertex coordinates. `apply` requires the clothing in the active View Layer. With smoothing active, `_bake_smoothing` refuses a mesh shared by multiple real users. It applies the effects on a temporary copy because Blender removes each modifier as it bakes it. See [shared meshes](Troubleshooting#the-jacket-shares-its-mesh) <sup>[fit_session.py:218](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L218-L236) · [L276](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L276-L298)</sup>.
 
-`EFIT_OT_preview_cancel.execute()`:
+`_commit_preview_mesh` saves the current values for rollback. Apply removes the live effects only after the write succeeds. With Preserve UVs on at startup, Apply restores the recorded UVs to layers that still have matching names. It skips missing layers. Cancel and Remove Fit do not restore UV edits <sup>[fit_session.py:244](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L244-L298) · [state.py:50](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/state.py#L50-L60) · [fit_session.py:315](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L315-L341)</sup>.
 
-1. Removes preview modifiers (`EFit_Smooth`, `EFit_Laplacian`).
-2. Restores vertex positions from `state._efit_originals` using `foreach_set`.
-3. Clears BOTH `state._efit_cache` and `state._efit_originals` (and the custom property). Both are cleared because the mesh is back to its original state.
-4. Resets `fit_mode`, `use_exclusive_mode`, and `ui_tab` to defaults.
+If the second bake fails, the first bake affects only the copy. `_check_smoothing_failure_and_retry` expects the original live coordinates, UVs and effects to survive. A retry must produce the evaluated shape and restore the recorded UVs <sup>[suite_fit_pipeline.py:673](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L673-L734)</sup>.
 
----
+### Why a matching vertex count is not enough
 
-## Viewport redraw
+`stage_preview` marks the original point order. If it records UVs, it also marks face corners. `PreviewLayout.require` compares the point order and, for a live coordinate change, the edge endpoints. Finishing in Object Mode compares the full mesh structure. Apply also requires the recorded UV corner order. A successful Apply removes the corner markers but keeps point identities for Remove Fit <sup>[saved_fit.py:29](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L29-L76) · [L84](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L84-L106) · [L117](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L117-L141)</sup>.
 
-When the preview engine modifies vertex positions, Blender does not automatically redraw the 3D view. After writing to the mesh:
+`can_restore` is only a quick test for the button. It compares the saved key, mesh data name and coordinate count. `restore_coordinates` also requires vertex identities, matching structure and original order. An older Saved fit without identities cannot pass. A linked copy cannot bypass the active Preview’s mesh guard <sup>[saved_fit.py:148](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L148-L190) · [fit_session.py:174](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L174-L197)</sup>.
 
-```python
-cloth.data.update()
-if context.screen:
-    for area in context.screen.areas:
-        if area.type == 'VIEW_3D':
-            area.tag_redraw()
+Save a copy before Remove Fit. Hand edits that only move points can pass all those tests. Remove Fit overwrites those positions. If you reopen a file saved during Preview, inspect any modifiers separately. A Saved fit is not a modifier or UV backup. See [Remove Fit recovery](Troubleshooting#remove-fit-is-unavailable-or-refuses-to-run) <sup>[saved_fit.py:67](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/saved_fit.py#L67-L76) · [fit_session.py:333](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L333-L341)</sup>.
+
+### Test a lifecycle change
+
+From the repository root, run the fit checks with `blender` on your command path:
+
+```sh
+python tools/check_project_contracts.py --check fit
 ```
 
-`cloth.data.update()` tells Blender the mesh data changed and GPU buffers need refreshing. `area.tag_redraw()` queues a viewport redraw.
+The runner starts a separate offline Blender process. The fit group expects 2,304 numerical cases, 625 operation sequences and 18 vertex-order cases. These are bounded examples, not a guarantee about every mesh <sup>[check_project_contracts.py:23](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L23-L31) · [L65](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L65-L92) · [L152](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L152-L157) · [L302](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L302-L322)</sup>.
 
-The updater module uses a different approach for redraws from background threads:
+If the sequence fails, read the prefix in `check_trace`. It tells you which actions led to the mismatch. A failed `poll` assertion means Blender offered the wrong actions. A failed coordinate assertion means an allowed action produced the wrong mesh. For a reordered loose vertex, `check_row_case` expects refusal without writes or loss of the fit state <sup>[check_fit_contracts.py:115](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L115-L161) · [L186](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L186-L224)</sup>.
 
-```python
-def _schedule_redraw():
-    def _do_redraw():
-        for window in bpy.context.window_manager.windows:
-            for area in window.screen.areas:
-                if area.type == 'VIEW_3D':
-                    area.tag_redraw()
-        return None   # returning None unregisters the timer
+## Related pages
 
-    bpy.app.timers.register(_do_redraw, first_interval=0.0)
-```
-
-`bpy.app.timers.register` schedules the function to run on the main thread on the next frame, which is safe. Calling `tag_redraw()` directly from a background thread would crash Blender.
-
----
-
-## Performance optimisations in the preview tick
-
-### pykdtree fast path for preserve-follow
-
-The preserve-follow section has two code paths selected at runtime by `deps.PYKDTREE_AVAILABLE`:
-
-**Fast path (pykdtree available):** All preserved vertices are queried in a single vectorised call:
-
-```python
-pres_arr = all_originals[pres_indices].astype(np.float32)
-dists, idxs = kd_follow.query(pres_arr, k=K_follow)   # (N_pres, K)
-inv_d    = 1.0 / np.maximum(dists, 1e-4)              # (N_pres, K)
-w_sum    = inv_d.sum(axis=1, keepdims=True)
-k_disp   = fitted_disp[idxs]                          # (N_pres, K, 3)
-weighted = (k_disp * inv_d[:, :, None]).sum(axis=1) / w_sum
-```
-
-Only preserved vertices with `|displacement| ≥ 1e-7` are written to `co_buf`, avoiding redundant writes for stationary verts.
-
-**Fallback path (pykdtree unavailable):** A sequential `mathutils.KDTree.find_n` loop iterates one preserved vertex at a time. Functionally identical, but costs ~60–130 ms on ECF_Test-scale meshes versus ~1–2 ms for the fast path.
-
-The `kd_follow` tree is built lazily on the first preview tick and cached in `state._efit_cache['kd_follow']` for the session lifetime. In the fast path it is a `deps.BatchKDTree` (pykdtree); in the fallback it is a balanced `mathutils.KDTree`.
-
-### Proximity weight shadow cache
-
-Recomputing proximity weights on every slider drag is unnecessary when the proximity inputs haven't changed — for example, moving the Offset slider does not affect falloff curves. `_efit_preview_update` maintains a shadow key `'_prox_key'` in `state._efit_cache` that encodes the current proximity slider state:
-
-```python
-_prox_key = (
-    p.use_proximity_falloff,
-    p.proximity_mode, p.proximity_start, p.proximity_end, p.proximity_curve,
-    p.use_proximity_group_tuning,
-    tuple((g.group_name, g.proximity_mode, g.proximity_start,
-           g.proximity_end, g.proximity_curve)
-          for g in p.proximity_groups),
-)
-if c.get('_prox_key') == _prox_key and c.get('proximity_weights') is not None:
-    proximity_weights = c['proximity_weights']   # reuse — skip recomputation
-```
-
-When any proximity input changes, `_on_proximity_group_prop_update` and `_on_proximity_group_name_update` bust the key with `state._efit_cache.pop('_prox_key', None)` before calling `_efit_preview_update`, so the next tick recomputes. Any new proximity slider added to the add-on must also be included in `_prox_key` and its update callback must bust the key.
-
-### Gated profiling
-
-`_efit_preview_update` contains per-section timing instrumentation gated behind `_dev_mode`. When developer mode is enabled in add-on preferences, each section is bracketed:
-
-```python
-if _dev_mode:
-    _t0 = time.perf_counter()
-# ... section work ...
-if _dev_mode:
-    _t_SECTION = time.perf_counter() - _t0
-```
-
-The `if _dev_mode:` guards guarantee **zero extra Python operations** on the normal path — not even a `perf_counter` call. This matters because `_efit_preview_update` fires on every slider move.
-
-After a tick completes with developer mode on, the per-section timings are written to a module-level variable:
-
-```python
-import elastic_fit.preview as preview
-print(preview._last_tick_timings)
-# e.g. {'smooth': 2.1, 'offset': 0.3, 'preserve': 1.8, 'write': 0.4, ...}  (ms)
-```
-
-`_last_tick_timings` persists until the next tick, so it can be inspected after the fact in the Blender Python console. It is `None` until the first tick with developer mode enabled completes.
+- [Architecture](Architecture): trace a property callback from registration.
+- [Pipeline Module](Pipeline-Module): inspect indices, shapes and caches.
+- [Math Reference](Math-Reference): calculate a slider result before Blender effects.
+- [Troubleshooting](Troubleshooting): recover from a refused update or finish.
+- [Testing](Testing): choose a check for the change you plan to make.

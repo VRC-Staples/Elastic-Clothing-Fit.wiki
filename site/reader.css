@@ -1,0 +1,172 @@
+:root {
+  --ink:#192840; --muted:#51617a; --accent:#4847bc; --soft:#ededff; --line:#dfe5ee;
+  --surface:#fff; --paper:#f6f8fb; --teal:#06746e; --bar:68px; --side:248px; --rail:206px;
+  --lead:#394c67; --solid:#4847bc; --solid-hover:#363595; --on-solid:#fff;
+  --caution:#fff6e6; --caution-text:#694618; --caution-line:#d69739;
+  --code:#3f4774; --code-bg:#eef1f7; --detail:#bcc8d9; --focus:#38878f;
+  --diagram-fill:#ededff; --diagram-stroke:#6164bf; --connector:#596683;
+  --match:#fae6a1;
+  --gap:clamp(24px,3.5vw,64px); --edge:clamp(18px,3vw,52px);
+  font:16px/1.65 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif; color:var(--ink);
+  color-scheme:light; scroll-padding-top:calc(var(--bar) + 26px);
+}
+:root[data-theme="dark"] {
+  color-scheme:dark;
+  --ink:#e6edf3; --muted:#b2c0d4; --accent:#b4b5ff; --soft:#30345b; --line:#343f51;
+  --surface:#141b26; --paper:#1d2736; --teal:#75d7ce; --lead:#cfdaea;
+  --solid:#b4b5ff; --solid-hover:#ceceff; --on-solid:#181b40;
+  --caution:#34291e; --caution-text:#ffda9d; --caution-line:#e6ac51;
+  --code:#d0d1ff; --code-bg:#283149; --detail:#52617a; --focus:#75d7ce;
+  --diagram-fill:#2d333b; --diagram-stroke:#6d5dfc; --connector:#a9b7ca;
+  --match:#704d11;
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,figure,p,blockquote,pre {margin:0}
+body {background:var(--surface)}
+button,input {font:inherit; color:inherit; border:none; background:none; padding:0}
+button,summary {cursor:pointer}
+a {color:var(--accent); text-underline-offset:3px; text-decoration-thickness:1px}
+a:hover {color:var(--teal)}
+:focus-visible {outline:3px solid var(--focus); outline-offset:3px}
+:is(h1,h2,h3):focus {outline:none}
+header {position:sticky; top:0; z-index:3; background:var(--surface); border-bottom:1px solid var(--line)}
+.bar,.book {max-width:1520px; margin:auto; display:grid; padding-inline:var(--edge); grid-template-columns:var(--side) minmax(0,1fr) var(--rail); gap:var(--gap)}
+.bar {align-items:center; height:var(--bar)}
+.bar a,.start,nav a,footer a,#results a {text-decoration:none}
+.bar svg {width:19px; height:19px; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; fill:none; flex-shrink:0}
+.brand,.repo,#find,.start {display:inline-flex; align-items:center; gap:10px}
+.brand {font-size:17px; font-weight:700; letter-spacing:-.55px; line-height:1.2; color:var(--ink); white-space:nowrap}
+.brand svg {width:32px; height:32px; stroke:none; stroke-width:3; stroke-linejoin:round}
+.brand span {border-left:1px solid var(--line); padding-left:11px; color:var(--muted); font-weight:500; font-size:15px; letter-spacing:0}
+#find {justify-self:start; width:min(100%,440px); padding:7px 11px; color:var(--muted); background:var(--paper); border:1px solid var(--line); border-radius:9px; font-size:14px}
+#find:hover {border-color:#888bd1}
+kbd {margin-left:auto; font:12px 'Segoe UI',sans-serif; background:var(--surface); border:1px solid var(--line); border-radius:4px; padding:2px 6px}
+.actions {display:flex; align-items:center; gap:18px; justify-self:end}
+#theme {display:grid; place-items:center; color:var(--muted); width:38px; height:38px; border:1px solid var(--line); border-radius:9px}
+#theme:hover {background:var(--soft); color:var(--accent)}
+[data-theme="light"] .sun,[data-theme="dark"] .moon {display:none}
+[data-theme="dark"] .jacket #grid path {stroke:var(--detail)}
+[data-theme="dark"] .jacket [stroke-dasharray="4 4"] {stroke:var(--teal)}
+.repo {justify-self:end; color:var(--muted); font-size:14px; font-weight:600; gap:3px}
+.repo svg {width:16px}
+.compact {display:none}
+aside {position:sticky; top:calc(var(--bar) + 1px); height:calc(100dvh - var(--bar) - 1px); overflow:auto; scrollbar-width:thin; padding:40px 0}
+#chapters {border-right:1px solid var(--line); padding-right:20px}
+nav {font-size:14px; line-height:1.45}
+nav h2 {font-size:14px; font-weight:700; padding:0 11px; margin:25px 0 6px; letter-spacing:0}
+nav h2:first-child {margin-top:0}
+nav a {display:block; color:var(--muted); padding:7px 11px; border-radius:7px; margin-block:1px}
+nav a:hover,#results a:hover {background:var(--paper); color:var(--ink)}
+nav a[aria-current] {color:var(--accent); font-weight:600; background:var(--soft)}
+nav a[href="#Troubleshooting"] {color:var(--teal); font-weight:600}
+#outline nav h2 {padding-left:0; margin-bottom:13px}
+#outline nav a {font-size:13px; padding:6px 0 6px 14px; margin:0; border-radius:0; border-left:2px solid var(--line)}
+#outline a[aria-current] {background:none; border-color:var(--accent)}
+main {padding:40px 0 70px; min-width:0; width:100%; max-width:80ch; justify-self:center}
+article {overflow-wrap:anywhere}
+h1,h2,h3 {font-family:'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif; text-wrap:balance; line-height:1.24}
+h1 {font-size:clamp(32px,3vw,44px); letter-spacing:-.04em; margin-bottom:20px}
+h2 {font-size:25px; letter-spacing:-.028em; margin:42px 0 14px}
+h3 {font-size:20px; letter-spacing:-.015em; margin:28px 0 10px}
+p {margin-bottom:17px}
+strong {font-weight:650}
+.intro {display:grid; grid-template-columns:1.65fr 1fr; align-items:center; gap:12px}
+.intro h1 {font-size:clamp(29px,2.8vw,44px); margin-bottom:15px}
+.intro p,article>h1+p {color:var(--lead); font-size:17px; line-height:1.6}
+.jacket {width:100%; max-width:300px; justify-self:center}
+.start {padding:10px 17px; background:var(--solid); color:var(--on-solid); font-size:15px; font-weight:600; border-radius:8px; gap:18px}
+.start:hover {background:var(--solid-hover); color:var(--on-solid)}
+.start span {font-size:20px; line-height:1}
+.exercise {font-size:14px; color:var(--muted); margin:18px 0 0}
+blockquote {margin:20px 0 28px; background:var(--caution); color:var(--caution-text); border-left:3px solid var(--caution-line); border-radius:0 8px 8px 0; padding:13px 17px; font-size:14px; line-height:1.6}
+blockquote p:last-child,li p:last-child {margin-bottom:0}
+ol,ul {padding-left:25px}
+li {padding-left:4px; margin:8px 0}
+li::marker {color:var(--accent); font-weight:700}
+.table-wrap {margin:18px 0 24px; overflow:auto; border:1px solid var(--line); border-radius:9px}
+table {width:100%; border-spacing:0; text-align:left; font-size:15px; line-height:1.55; overflow-wrap:normal}
+th,td {padding:12px 15px; vertical-align:top; min-width:110px; overflow-wrap:break-word}
+th {font-size:14px; font-weight:600; background:var(--paper)}
+td {border-top:1px solid var(--line)}
+td a {font-weight:500}
+tbody tr:hover {background:var(--paper)}
+pre,code {font: .89em/1.6 'Cascadia Mono',Consolas,monospace}
+pre {overflow:auto; padding:14px; background:var(--paper); border-radius:6px}
+code {background:var(--code-bg); color:var(--code); border-radius:4px; padding:1px 4px; overflow-wrap:anywhere}
+pre code {background:none; font-size:inherit; padding:0}
+details {margin:18px 0; font-size:14px; padding:12px 16px; color:var(--muted); border:1px dashed var(--detail); border-radius:8px}
+summary {color:var(--teal); font-weight:600}
+details[open] summary {margin-bottom:13px}
+figure {margin-block:22px; padding:15px; border-radius:10px; background:var(--paper)}
+.diagram {display:block; width:100%; cursor:zoom-in}
+.diagram svg {display:block; margin:auto; max-height:620px}
+.diagram span {display:block; text-align:right; font-size:14px; color:var(--accent); font-weight:600}
+figure details {margin:-23px 0 0; padding:0; border:none; pointer-events:none}
+figure details>* {pointer-events:auto}
+figure summary {width:fit-content}
+figure pre {padding:2px; white-space:pre-wrap}
+.mermaid {
+  --mermaid-mainBkg:var(--diagram-fill); --mermaid-primaryBorderColor:var(--diagram-stroke);
+  --mermaid-lineColor:var(--connector); --mermaid-nodeTextColor:var(--ink);
+  --mermaid-edgeLabelBackground:var(--surface); --mermaid-flowchartEdgeLabelColor:var(--ink);
+  --mermaid-actorTextColor:var(--ink); --mermaid-actorLineColor:var(--connector);
+  --mermaid-signalTextColor:var(--ink); --mermaid-signalColor:var(--connector);
+  --mermaid-sequenceNumberColor:var(--surface);
+}
+.mermaid rect.actor {fill:var(--diagram-fill); stroke:var(--diagram-stroke)}
+footer {display:flex; justify-content:space-between; gap:20px; margin:42px 0 0; padding-top:20px; border-top:1px solid var(--line)}
+footer a {font-size:15px; font-weight:600}
+footer a:last-child:not(:first-child),#Home footer a {margin-left:auto; text-align:right}
+small {display:block; font-size:13px; font-weight:400; color:var(--muted)}
+dialog {color:var(--ink); background:var(--surface); border:none; border-radius:14px; padding:0; box-shadow:0 18px 90px #10173838; width:min(94%,640px); max-height:85dvh}
+dialog::backdrop {background:#15224169}
+.close {font:26px/1 'Segoe UI',sans-serif; padding:5px; width:40px; height:40px; border-radius:7px; color:var(--muted); flex-shrink:0}
+.close:hover {background:var(--soft)}
+#drawer {padding:20px; width:min(94%,360px)}
+#drawer .close {float:right}
+#drawer nav {font-size:16px}
+#search {margin-top:10dvh}
+.query {display:flex; align-items:center; padding:12px; gap:8px; border-bottom:1px solid var(--line)}
+input {width:100%; padding:7px; min-width:0; outline:none}
+#results {max-height:60dvh; overflow:auto; padding:10px}
+#results a {display:block; padding:10px 13px; color:var(--ink); font-weight:600; border-radius:7px}
+#results a:focus {background:var(--soft); outline-offset:-2px}
+#results span {display:block; font-size:14px; color:var(--muted); font-weight:400}
+mark {color:var(--ink); background:var(--match)}
+#zoom {width:fit-content; max-width:95%; padding:12px}
+#zoom .close {display:block; margin-left:auto}
+#zoom div {max-height:70dvh; overflow:auto}
+#zoom svg {display:block; width:145%; max-width:none!important; min-width:700px}
+@media(max-width:1180px) {
+  .bar,.book {grid-template-columns:var(--side) minmax(0,1fr)}
+  .bar {grid-template-columns:var(--side) minmax(0,1fr) auto}
+  #outline {display:none}
+  #contents {display:flex; gap:12px; font-size:14px; color:var(--muted); align-items:center; margin-bottom:18px}
+  main {padding-top:25px}
+}
+@media(max-width:940px) {
+  :root {--bar:58px}
+  #chapters {display:none}
+  .bar {display:flex; gap:14px}
+  #find {margin-left:auto; width:auto; padding:7px 10px}
+  #menu {display:grid; place-items:center; padding:6px}
+  .book {display:block}
+  main {margin:auto}
+  kbd,.repo {display:none}
+}
+@media(max-width:600px) {
+  .brand span,#find span {display:none}
+  .brand {font-size:16px; gap:7px}
+  .brand svg {width:26px}
+  .bar {gap:6px; padding-inline:10px}
+  .brand {white-space:normal}
+  .intro {display:block}
+  .intro h1 {font-size:31px}
+  .jacket {display:none}
+  .intro p,article>h1+p {font-size:16px}
+  h2 {font-size:22px; margin-top:30px}
+  th,td {padding:10px; min-width:125px; font-size:14px}
+  table {overflow-wrap:anywhere}
+  .table-wrap {max-width:100%}
+  #search {margin-top:4dvh}
+}

@@ -1,174 +1,175 @@
-# Testing
+# Write a test and read CI
 
-This page documents the test infrastructure, how to run tests, and the conventions used across the test suite.
+If a slider moves the wrong vertex, you need a coordinate assertion. If **Cancel** damages a modifier, you need a Blender scene. Start at the lowest level that can observe the failure.
 
----
+## Your first change
 
-## Test infrastructure overview
+**Task:** extend the [two-row test](First-Fit#read-the-test-before-the-implementation) to catch a stale Preview after a second slider edit. Work in a local exercise branch. This is practice, not a claim that the current add-on has this bug.
 
-The project has two test tiers:
+Open `test_sparse_fitted_rows_scatter_to_their_vertices_without_mutating_inputs`. Its last assertion returns the fit from half strength to zero. What if a shortcut treats zero as a permanent “no movement” flag? The existing sequence ends too early to tell. <sup>[test_deformation.py:80](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L80-L91)</sup>
 
-| Tier | Runner | Environment | What it tests |
-|------|--------|-------------|---------------|
-| **Pytest unit tests** | `pytest` via `.venv` | Standard Python (no Blender) | Pure functions extracted from `state.py`, `updater.py`, and helpers |
-| **Blender headless suites** | `tests/run_all.py` | Blender's embedded Python | Full pipeline integration, operators, UI state, panel logic |
-
-Both tiers run independently. The pytest suite does not require Blender installed. The Blender suites require a Blender executable on the PATH.
-
----
-
-## Pytest unit tests
-
-Located in `tests/test_*.py` files. Run inside the project's `.venv` virtual environment.
-
-### Test files
-
-| File | What it tests |
-|------|---------------|
-| `test_disp_smoothing.py` | `state._apply_disp_smoothing()` — gradient computation, blending, COO edge indexing, double-buffer ping-pong |
-| `test_disp_smoothing_cache.py` | Smoothing topology cache — `smooth_src_rows`, `smooth_dst_rows`, `smooth_degree`, `smooth_has_nbrs` build and reuse |
-| `test_disp_smoothing_vectorised.py` | Vectorised averaging correctness — `np.maximum.at` scatter, repeated-index handling |
-| `test_ndarray_contract.py` | ndarray contract for `cloth_displacements`, `cloth_body_normals`, `pre_offset_positions` — shape, dtype, and positional-index invariants |
-| `test_pipeline_vectorization.py` | Pipeline vectorisation correctness — bulk vertex I/O, COO scatter, proximity weight accumulation |
-| `test_offset_group_weights.py` | `state._compute_offset_group_weights()` — parity, fitted-set filtering, edge cases, multiple groups, zero-RNA-read fast path |
-| `test_proximity_group_weights.py` | `state._compute_proximity_group_weights()` — per-group falloff, ungrouped vertex handling, multiple group last-wins |
-| `test_updater_helpers.py` | `updater._parse_version()`, `_parse_blender_min()`, tag validation |
-| `test_updater_security.py` | URL allowlisting, redirect handler, retry narrowing, tag sanitization |
-| `test_updater_accessor.py` | `get_state()`, `get_status()` thread safety |
-| `test_state_utils.py` | `_calc_subdivisions()`, `_has_blockers()`, UV save/restore |
-| `test_deploy_tool.py` | Deployment packaging tool |
-| `test_deployment_install.py` | Add-on installation flow *(excluded from pytest collection — see `conftest.collect_ignore`)* |
-| `test_deployment_phase1.py` | Deployment phase 1 checks *(excluded from pytest collection — see `conftest.collect_ignore`)* |
-| `test_deployment_phase2.py` | Deployment phase 2 checks *(excluded from pytest collection — see `conftest.collect_ignore`)* |
-| `test_deployment_uninstall.py` | Add-on uninstallation flow *(excluded from pytest collection — see `conftest.collect_ignore`)* |
-| `test_run_all_timeout.py` | `run_all.py` harness timeout handling |
-| `test_blender_screenshot_prune.py` | Screenshot output directory pruning |
-
-### Key patterns
-
-**No bpy dependency:** The test venv does not have bpy available (numpy IS installed and used freely in tests). Functions that take `bpy` objects as arguments are tested using mock objects that implement only the attributes needed.
-
-**Poisoned-object pattern:** When a fast path must NOT access a bpy RNA property, a poisoned object triggers an immediate `AssertionError`:
+1. Keep the existing assertions. After the zero-strength check, reuse the same `prepared` object at quarter strength.
+2. Calculate the expected rows by hand. Vertex 7 moves a quarter of `+2` on X. Vertex 2 moves a quarter of `+4` on Y.
+3. Indent all three lines by four spaces **inside** the test. They use the existing `settings` helper and `np` import. <sup>[test_deformation.py:5](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L5-L36)</sup>
 
 ```python
-class _PoisonedVertices:
-    def __getitem__(self, idx):
-        raise AssertionError("fast-path must not access vertices")
+quarter = prepared.evaluate(settings(fit_amount=0.25))
+np.testing.assert_array_equal(quarter[7], [21.5, 22.0, 23.0])
+np.testing.assert_array_equal(quarter[2], [6.0, 8.0, 8.0])
 ```
 
-This guarantees zero RNA reads at the unit-test level without needing Blender installed.
+Run the focused test from your [activated environment](First-Fit#run-one-test-without-blender).
 
-**Dict-to-array-to-dict wrapper pattern:** Functions like `_apply_disp_smoothing` operate on numpy `(N,3)` arrays internally. The wrapper `_smooth_displacements` converts from `{vi: Vector}` → numpy array → calls the core → converts back to `{vi: Vector}`. Tests target the inner numpy core directly.
-
-### Running pytest
-
-```bash
-cd Elastic-Clothing-Fit
-.venv/Scripts/activate    # Windows
-# or: source .venv/bin/activate  # macOS/Linux
-python -m pytest tests/ -v
+```sh
+python -m pytest -q tests/test_deformation.py -k sparse_fitted_rows
 ```
 
-Expected: 265 tests collected, all pass in ~0.5s.
+**Read the failure before editing production code.** If vertex 7 stays at 21, the quarter-strength movement is missing. If it reaches 22, the previous half-strength answer may have leaked through. If vertex 0 changes, inspect the row mapping. The first place to compare inputs and output is `PreparedFit.evaluate`. <sup>[deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L279)</sup>
 
----
+For practice, change only the expected `21.5` to `22.0`, rerun and find the mismatched coordinate. Restore `21.5`. This checks your understanding of the assertion, not the add-on’s resistance to a particular bug. Do not calculate the expected value with another call to `evaluate`.
 
-## Blender headless suites
+Before keeping a regression test, check nearby coverage. The generated `preview` property already exercises repeated edits. The Blender suite also changes Fit Amount during a live Preview. Keep a permanent case only when it catches a specific failure those checks miss. <sup>[check_fit_properties.py:78](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_fit_properties.py#L78-L120) · [suite_fit_pipeline.py:174](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L174-L188)</sup>
 
-Located in `tests/blender_suites/`. Each suite is a standalone Python script that runs inside Blender's embedded Python interpreter with a specific `.blend` test file.
+## Choose the smallest check
 
-### Suite runner: `tests/run_all.py`
+For a nightly change, [run the matching generated case](Dev-CLI#check-a-code-change). The [Blender matrix](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/f389c49feca022f052732518d4eac12b12cb0281/.github/workflows/build.yml#L145-L156) includes four versions. [Blender 5.2.5 runs the full verification step](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/f389c49feca022f052732518d4eac12b12cb0281/.github/workflows/build.yml#L212-L241). The [other versions](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/f389c49feca022f052732518d4eac12b12cb0281/.github/workflows/build.yml#L192-L204) run the avatar, pose, regions and decimation groups alongside installation checks.
 
-`run_all.py` orchestrates all Blender suites:
+Run from the add-on root. `python` means your project interpreter. For Blender groups, use the [offline setup](First-Fit#run-the-blender-side). A `--check` value selects a group, not a pytest name.
 
-1. Discovers the Blender executable (from PATH or environment variable).
-2. Runs each suite as a subprocess: `blender --background <blend_file> --python <suite_script> -- <args>`.
-3. Parses `[PASS]` and `[FAIL]` lines from stdout.
-4. Prints a summary table and exits with code 0 if all suites passed.
+| What changed? | First command | What you can learn | Source |
+|---|---|---|---|
+| Displacement, weights or row order | `python -m pytest -q tests/test_deformation.py` | Do arrays have the right values before a mesh write? | [test_deformation.py:80](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deformation.py#L80-L117) |
+| Apply, Cancel or Remove Fit | `python -B tools/check_project_contracts.py --check fit` | Do legal action sequences restore the right coordinates and UVs? | [check_fit_contracts.py:116](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_contracts.py#L116-L159) |
+| Reset, group editing, blockers or Undo | `python -B tools/check_project_contracts.py --check controls` | Do Blender operators preserve unrelated data? | [check_application.py:16](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_application.py#L16-L102) |
+| Surface transfer, mesh split or armature merge | `python -B tools/check_project_contracts.py --check geometry` | Do the chosen reference frames and reflected transforms still work? | [check_geometry_tools.py:102](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_geometry_tools.py#L102-L134) · [L153](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_geometry_tools.py#L153-L201) |
+| A late download callback | `python -B tools/check_project_contracts.py --check updater` | Can a retired attempt change readiness? | [check_update_attempts.py:170](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_update_attempts.py#L170-L193) |
+| Release metadata or restart handoff | `python -B tools/check_project_contracts.py --check release` | Does the verifier reject invalid reports or changed archives? | [_check_release_contracts.py:117](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/_check_release_contracts.py#L117-L157) |
 
-**Suite registration:** New suites are added by appending to the suite list in `run_all.py` and optionally adding a screenshot hook via the `SCREENSHOT_BLEND` mapping dict.
+A host test cannot catch a missing Blender callback. A moving vertex in Blender cannot prove the arithmetic is correct. For a change that crosses both boundaries, run both checks. For modifier ownership, read `_check_smoothing_conflict`: it substitutes a same-name modifier and checks that the foreign effect survives. <sup>[suite_fit_pipeline.py:875](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L875-L908)</sup>
 
-### Suite conventions
+## From local change to review
 
-**Tagged stdout lines:** All suites use bracket-prefixed tags for machine-parseable output:
-- `[PASS] <description>` — test passed
-- `[FAIL] <description>` — test failed
-- `[WARN] <message>` — non-fatal warning
-- `[ERROR] <message>` — fatal error before `sys.exit(1)`
+1. Record the starting revision and the shortest failing input. Use generated meshes or a minimal array instead of a private avatar.
+2. Identify what must stay unchanged as well as what must change. A refusal should leave the mesh and modifiers intact. <sup>[suite_fit_pipeline.py:1037](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L1037-L1070)</sup>
+3. For a fix, run the same case before and after your edit. Include the command, result and Blender version when relevant.
+4. Review the diff for local paths, generated reports and private assets. Check the target branch before pushing. A push to `dev` can publish a nightly build. <sup>[nightly.yml:3](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/nightly.yml#L3-L40)</sup>
 
-**Argument parsing:** All headless scripts parse arguments with:
-```python
-_argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+## What goes into a release?
+
+A build turns a particular revision of the project into an installable ZIP. Continuous integration (CI) runs automated checks on it. A passing CI run does not always publish an update. <sup>[ci.yml:1](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/ci.yml#L1-L18) · [release.yml:126](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/release.yml#L126-L155)</sup>
+
+| Run | What starts it | What happens after success | Source |
+|---|---|---|---|
+| CI | A push to `main` or a proposed change to `main` | Tests the change. A proposal alone does not publish a stable release. | [ci.yml:3](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/ci.yml#L3-L18) · [release.yml:24](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/release.yml#L24-L30) |
+| Stable | Successful CI on a push to `main`, or a manual run on `main` | Normally builds and tests the selected revision again only for a newer or first release. A manual hotfix can replace the ZIP at the same version. | [release.yml:3](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/release.yml#L3-L13) · [L83](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/release.yml#L83-L88) · [L126](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/release.yml#L126-L159) |
+| Nightly | A push to `dev`, a daily schedule at 02:00 UTC, or a manual run on `main` or `dev` | Tests a specific `dev` revision and replaces the rolling `nightly` prerelease. | [nightly.yml:3](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/nightly.yml#L3-L40) · [L62](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/nightly.yml#L62-L76) · [L99](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/nightly.yml#L99-L103) |
+
+Both release paths use the same build workflow. The Windows and Linux jobs test the compiled helper. The Blender jobs test the packaged add-on on Linux with Blender 3.6.23, 4.2.19, 5.1.0 and 5.2.5. These are test versions, not the entire range of compatible versions. The add-on declares Blender 3.2.0 as its minimum. <sup>[build.yml:21](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L21-L62) · [L141](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L141-L160) · [L191](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L191-L203) · [__init__.py:24](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/__init__.py#L24-L31)</sup>
+
+CI also checks the math behind [surface transfer](Fitting-Pipeline#how-surface-transfer-works). Lean checks why a matching point can use its own movement and why mixing in a different movement can miss the target. The proof uses exact numbers. Blender tests check what happens with rounded coordinates, including a panel that should bridge a notch with Hull Fit on. <sup>[ProxyTransfer.lean:3](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/lean/ProxyTransfer.lean#L3-L48) · [suite_proxy_hull.py:309](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L309-L383)</sup>
+
+### What does the verification report tell me?
+
+See [Run the models and proofs](Dev-CLI#run-the-models-and-proofs) for the current groups. The examples below describe individual checks, not a proof of the whole add-on.
+
+Download the `verification-` artifact for the revision, extract it and open `index.html`. Expand a check to see its scope or failure. A skipped check is not a pass. The report covers one Blender version. The other versions still have their own tests. <sup>[build.yml:205](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L205-L242) · [verification_report.py:59](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verification_report.py#L59-L102)</sup>
+
+| Question | Evidence | Source |
+|---|---|---|
+| Can the wrong scene finish my Preview? | TLA+ describes possible actions in a small model. Its checker explores repeated actions across two scenes and two meshes. A failure shows the steps that broke a rule. This does not run Blender. | [FitLifecycle.tla:1](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/tla/FitLifecycle.tla#L1-L36) · [L88](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/tla/FitLifecycle.tla#L88-L116) |
+| Does removing a row delete my vertex group? | The controls test removes settings rows in Blender and looks for the original group weights. Lean separately proves how row positions change in a list. | [check_application.py:15](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_application.py#L15-L36) · [Application.lean:17](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/lean/Application.lean#L17-L31) |
+| What happens if the ZIP changes at restart? | A model lets the file change during installation. The installer must use the private copy that passed verification. Separate tests use real files without restarting Blender. | [RestartHandoff.tla:1](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/tla/RestartHandoff.tla#L1-L46) · [update_handoff.py:10](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/update_handoff.py#L10-L39) · [_check_release_contracts.py:117](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/_check_release_contracts.py#L117-L157) |
+| Can a late download offer the wrong file? | The update model tracks two registrations and three releases. Two builds share a name but have different file fingerprints. Separate tests exercise the actual [Updater](Updater). | [UpdateOwnership.tla:1](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/tla/UpdateOwnership.tla#L1-L20) · [L75](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/tla/UpdateOwnership.tla#L75-L95) · [check_update_attempts.py:150](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_update_attempts.py#L150-L185) |
+| Does the math hold on a computer? | Lean proves exact rules, such as why repeated smoothing stays within bounds. Hypothesis generates inputs for Python and Rust. When a case fails, it tries to find a smaller example. Neither guarantees that every rounded calculation is exact. | [Fitting.lean:85](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/lean/Fitting.lean#L85-L111) · [check_fit_properties.py:50](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_fit_properties.py#L50-L137) |
+| Does the garment clip? | The test fits two panels around a curved torso. It samples the gap at vertices, edge centers and face centers. It also measures changes in shape and seam gaps. Samples cannot rule out clipping between points or on your outfit. | [check_fit_quality.py:18](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_quality.py#L18-L50) · [L103](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_quality.py#L103-L170) |
+
+The chart compares each measurement with its own limit. For example, a requested gap of 5 mm allows an error of 0.5 mm on this torso. Time covers Fit through Preview. The memory figure counts traced allocations, not all of Blender. Neither number blocks a release. <sup>[check_fit_quality.py:63](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_quality.py#L63-L88) · [L149](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_quality.py#L149-L174)</sup>
+
+### Why does the ZIP contain both Rust and wheels?
+
+[Preserve-follow](Fitting-Pipeline) lets a preserved part, such as a zipper, move with nearby fitted points. The add-on needs a way to find those neighbors. A native library is code compiled for one platform. A wheel is a packaged Python library. <sup>[GLOSSARY.md:14](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/GLOSSARY.md#L14) · [check_native.py:25](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_native.py#L25-L37)</sup>
+
+The release ZIP includes native Rust libraries for Windows x64 and Linux x64. It also carries `pykdtree` wheels. When you enable the add-on, it tries Rust first, then an existing `pykdtree` installation. If neither works, it tries to install a matching bundled wheel in Blender’s user `scripts/modules` folder without contacting a package server. If `pykdtree` is still unavailable, the add-on uses Blender’s built-in point search. <sup>[_native_tree.py:12](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/_native_tree.py#L12-L23) · [build_native.py:58](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/build_native.py#L58-L74) · [deploy.py:134](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L134-L143) · [__init__.py:181](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/__init__.py#L181-L188) · [deps.py:35](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deps.py#L35-L42) · [L100](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deps.py#L100-L165)</sup>
+
+<details>
+<summary>Follow the code</summary>
+
+```mermaid
+graph TB
+    A[Windows x64 helper] --> C[One add-on ZIP and release notes data]
+    B[Linux x64 helper] --> C
+    C --> D[Install and test the ZIP in Blender]
+    C --> E[Run Python checks on source]
+    D --> F[Release jobs verify the ZIP before publication]
+    E --> F
+    D --> G[Check models, proofs and garment quality]
+    G --> F
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
+```
+<!-- Sources: .github/workflows/build.yml:21-72, .github/workflows/build.yml:86-148, .github/workflows/build.yml:174-234, .github/workflows/release.yml:147-191, .github/workflows/nightly.yml:29-71 -->
+
+| Stage | What it tests | Source |
+|---|---|---|
+| Native | `cargo test` runs Rust tests. `_compare()` compares neighbor order and distances with the Python 3.11 wheel for 1 to 64 neighbors. Cases include tied distances and coincident points. | [build.yml:47](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L47-L62) · [check_native.py:11](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_native.py#L11-L47) |
+| Package | `archive_members()` gathers verified libraries, manifests and licenses. `_build_zip()` adds the add-on files and writes a build time and short revision for nightlies. CI uses `--skip-test` here because later jobs test this ZIP. | [build_native.py:58](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/build_native.py#L58-L74) · [deploy.py:121](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L121-L157) · [build.yml:92](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L92-L123) |
+| Python | Ruff looks for code problems. Pytest runs source tests, such as the updater’s version comparisons. `collect_ignore` keeps the four Blender deployment scripts out of pytest. | [build.yml:125](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L125-L139) · [check_project_contracts.py:215](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L215-L230) · [test_updater_release.py:96](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_updater_release.py#L96-L122) · [conftest.py:7](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/conftest.py#L7-L12) |
+| Verification | The Blender 5.2.5 job uses the installed ZIP results and runs the remaining checks against source and the Linux library. The report includes skipped checks. | [build.yml:148](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L148-L150) · [L205](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L205-L242) · [check_project_contracts.py:203](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L203-L274) |
+| Blender | `cmd_select()` runs two deployment phases. `check_installed.py` exercises installation, reinstallation and Preview. It also tests missing, corrupt and incompatible native libraries without a wheel. CI runs the seven suites below on the installed package. | [deploy.py:315](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L315-L351) · [L198](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L198-L220) · [check_installed.py:26](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_installed.py#L26-L48) · [installed_entry.py:97](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/follow_bench/installed_entry.py#L97-L110) · [build.yml:191](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/build.yml#L191-L203) · [action.yml:18](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/actions/functional-regression/action.yml#L18-L40) |
+| Publication | `verified_archive_notes()` recomputes the ZIP fingerprint and reads the Blender minimum from inside the ZIP. A mismatch stops publication. The [Updater](Updater) uses these values. | [release_metadata.py:42](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/release_metadata.py#L42-L61) · [stable_release.py:88](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/stable_release.py#L88-L107) · [nightly.yml:62](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/workflows/nightly.yml#L62-L76) · [_release.py:81](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/_release.py#L81-L101) |
+
+</details>
+
+## How to read a Blender result
+
+A suite is a group of related tests. Each Blender version needs seven suites: UX Tabs, Fit Pipeline, Proximity, Armature Tools, Mesh Tools, Proxy Hull and VG Stability. VG means vertex group, a named set of mesh points. <sup>[functional_regression.py:12](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/functional_regression.py#L12-L21)</sup>
+
+Read the report in this order:
+
+1. Look at `setup` first. If installation fails, the runner skips all suites. Zero failed checks can mean that nothing ran. <sup>[run_all.py:124](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L124-L158)</sup>
+2. Find the first failed suite. Look for `[FAIL]`, `[TIMEOUT]` or a nonzero `returncode`. A crash after `[PASS]` still fails. If Fit Pipeline fails, investigate it before Proximity. <sup>[run_all.py:28](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L28-L40) · [L169](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L169-L191) · [L215](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L215-L217)</sup>
+3. Read any `[SKIP]` reason. A partial skip needs an explanation. Every suite still needs at least one pass, a normal exit and no timeout. <sup>[blender_outcome.py:17](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/blender_outcome.py#L17-L34) · [verify_run_all_json.py:96](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verify_run_all_json.py#L96-L113)</sup>
+4. Look for the separate report verdict, `PASS: run_all JSON contract verified`. JSON is the text format of the results file. CI requires at least **240 checks across all seven suites per Blender version**, matching totals and zero failures. This is a minimum, not a promised count or a pytest target. <sup>[functional_regression.py:12](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/functional_regression.py#L12-L21) · [verify_run_all_json.py:115](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verify_run_all_json.py#L115-L149) · [L202](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verify_run_all_json.py#L202-L229)</sup>
+
+For example, 239 passes fail the minimum. Even 241 passes and zero failed checks can fail if one Blender process exits with an error. On failure, look for `run-all-json-<Blender version>` in the workflow’s downloadable files, if the runner wrote a report. <sup>[test_run_all_json_contract.py:50](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_run_all_json_contract.py#L50-L61) · [test_run_all_outcomes.py:162](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_run_all_outcomes.py#L162-L178) · [action.yml:34](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/actions/functional-regression/action.yml#L34-L49)</sup>
+
+## Optional contributor checks
+
+For the full verification run, read the [prerequisites by group](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.agents/skills/elastic-clothing-fit/SKILL.md#prerequisites-by-group). This path adds Java, TLC, Lean, Hypothesis, PyYAML and a trusted host build of the Rust library to the quick start. It is not required to run one Python test. <sup>[README.md:253](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/README.md#L253-L263)</sup>
+
+```sh
+python -B tools/check_project_contracts.py
 ```
 
-If `"--"` is absent, `_argv` is empty and argument checks produce the expected `[ERROR]` output.
+Open the printed `index.html` for the summary. For a failure, expand the group, read its log, then rerun that group with `--check`. For a generated failure, keep the minimized input alongside the trace. A counterexample in a model is a sequence to investigate, not evidence that Blender executed those steps. <sup>[check_project_contracts.py:50](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L50-L63) · [L279](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L279-L325) · [check_fit_properties.py:146](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_fit_properties.py#L146-L166)</sup>
 
-**Object names are case-sensitive:** `ECF_Test3.blend` contains `'Body'` and `'Outfit'` (capital O). Scripts must use exact names.
+| Question | Command | Source |
+|---|---|---|
+| What version would I package? | `python tools/deploy.py meta --field version` | [deploy.py:369](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L369-L379) |
+| Does the report reader accept the example? | `python tools/verify_run_all_json.py --json tests/fixtures/run_all_known_good.json` reads a sample, not your current build. | [test_run_all_json_contract.py:11](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_run_all_json_contract.py#L11-L35) |
+| Do the channel rules work? | With pytest installed, run `python -m pytest tests/test_updater_release.py`. It uses example release data without Blender. | [test_updater_release.py:13](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_updater_release.py#L13-L43) |
+| Can I check the model separately? | `python -B tools/check_project_contracts.py --check update-model` uses Java and the pinned TLC JAR, not Blender. | [check_project_contracts.py:106](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L106-L121) |
+| Can I measure a sample garment locally? | `python tools/check_project_contracts.py --check quality --log-dir artifacts/garment` uses Blender on your command path. Choose a new output folder each time. | [check_project_contracts.py:302](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L302-L322) · [check_fit_quality.py:103](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/check_fit_quality.py#L103-L119) |
 
-### Suite list
+### Offline does not always mean no installation
 
-| Suite | What it tests |
-|-------|---------------|
-| `suite_fit_pipeline.py` | Full fit pipeline: fit, apply, cancel, remove, exclusive mode, offset groups, preserve group |
-| `suite_proximity.py` | Proximity falloff (global and per-group) |
-| `suite_proxy_hull.py` | Convex hull proxy fitting |
-| `suite_ux_tabs.py` | Tab switching, panel state, UI invariants |
-| `suite_vg_stability.py` | Vertex group StringProperty stability across add/remove/reorder |
-| `suite_armature_tools.py` | Armature display and merge operators |
-| `suite_mesh_tools.py` | Mesh split and join operators |
+For all seven suites from source, use `python -B tools/check_project_contracts.py --check blender-suites` with Blender 5.2.5. This group uses temporary profiles and generated meshes. It disables dependency setup and update searches. Run it alone for the Blender fallback. Add `--native-dir dist/native` to include a trusted Rust build. <sup>[check_project_contracts.py:66](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L66-L93) · [L304](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L304-L317) · [_offline_entry.py:15](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/_offline_entry.py#L15-L43)</sup>
 
-### Running Blender suites
+`tools/check_installed.py` actually installs a trusted ZIP in disposable Blender profiles. This tests the packaged files without using your normal preferences. <sup>[isolated_preview.py:38](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/follow_bench/isolated_preview.py#L38-L82) · [installed_entry.py:113](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/follow_bench/installed_entry.py#L113-L136)</sup>
 
-```bash
-cd Elastic-Clothing-Fit
-python tests/run_all.py
-```
+Do not run `tests/run_all.py` against your everyday Blender profile. It uninstalls and reinstalls the add-on, enables it and saves preferences. On Windows it also tries to clear the add-on’s Python cache across Blender versions in your user profile. Use a disposable test environment for this path. `--programmatic` generates test meshes and skips the screenshot step. It does not prevent installation. <sup>[run_all.py:101](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L101-L131) · [L169](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L169-L217) · [deploy.py:223](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L223-L266) · [test_deployment_install.py:47](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_deployment_install.py#L47-L74)</sup>
 
-Or run a single suite directly:
-```bash
-blender --background tests/ECF_Test.blend --python tests/blender_suites/suite_fit_pipeline.py
-```
+Without `--zip`, `tests/run_all.py` builds a ZIP without the native libraries. It overwrites any ZIP with the same versioned filename in the project folder. To test the actual release package, supply its path with `--zip`, as CI does. <sup>[run_all.py:111](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L111-L131) · [deploy.py:121](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/deploy.py#L121-L143) · [action.yml:18](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/actions/functional-regression/action.yml#L18-L32)</sup>
 
-### Screenshot hook
+<details>
+<summary>Follow the code</summary>
 
-After certain suites, `run_all.py` optionally runs `tools/blender_screenshot.py` to capture 6-view orthographic renders of the fitted mesh. The screenshot hook:
-- Does not affect suite pass/fail (warn-only on failure).
-- Uses a `(value, error)` tuple return pattern.
-- Is registered via the `SCREENSHOT_BLEND` mapping dict in `run_all.py`.
+`run_checks()` prints `BOUNDED` for a prescribed set of cases, `FUNCTIONAL` for Blender suites and `NOT RUN` for unselected groups. For example, the updater group covers 12,870 orders of 13 events. It does not prove that every possible sequence works. `run_suites()` separately enforces the 240 minimum. <sup>[check_project_contracts.py:25](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L25-L44) · [L180](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L180-L200) · [L249](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_project_contracts.py#L249-L299) · [check_update_attempts.py:170](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/check_update_attempts.py#L170-L193)</sup>
 
-### False-green warning
+In CI, `tests/run_all.py` writes the setup result, suite results and totals. The functional regression action runs `verify_payload()` through the JSON verifier even if the runner fails. This second step catches missing suites or too few checks even if the runner prints `ALL SUITES PASSED`. <sup>[run_all.py:219](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/run_all.py#L219-L251) · [action.yml:18](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/.github/actions/functional-regression/action.yml#L18-L40) · [verify_run_all_json.py:43](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verify_run_all_json.py#L43-L53) · [L115](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tools/verify_run_all_json.py#L115-L149) · [test_run_all_json_contract.py:38](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/test_run_all_json_contract.py#L38-L61)</sup>
 
-If a Blender suite crashes before emitting any `[PASS]` or `[FAIL]` lines (e.g. `IndentationError` on import), `run_all.py` records `passed=0, failed=0` and exits 0. The total check count drops but `total_failed` stays 0. **Always verify the total check count against the expected baseline — a lower total with 0 failures is a red flag, not a green light.**
+</details>
 
----
+## Related pages
 
-## Standalone verification scripts
-
-### `tests/verify_updater.py`
-
-A standalone AST-based verification script that checks `updater.py` structural invariants:
-- **(a)** No `bpy.*` calls inside thread function bodies.
-- **(b)** Minimum `_state_lock` usage count.
-
-Run with: `python tests/verify_updater.py`
-
-### `tests/test_blender_screenshot_prune.py`
-
-Tests the screenshot output directory pruning logic (keeps only the N most recent runs).
-
----
-
-## Adding new tests
-
-### New pytest test
-1. Create `tests/test_<name>.py`.
-2. Import the function under test directly (no bpy imports).
-3. Use mock objects for any bpy-dependent arguments.
-4. Verify the test count increases (check with `pytest --collect-only`).
-
-### New Blender suite
-1. Create `tests/blender_suites/suite_<name>.py`.
-2. Follow the `_argv` parsing convention.
-3. Use `[PASS]`/`[FAIL]` tags for all assertions.
-4. Register in `run_all.py`'s suite list.
-5. Optionally add a screenshot hook via `SCREENSHOT_BLEND`.
+Next: [Debug a failed fit](Troubleshooting). For a failure in a specific subsystem, see [Updater](Updater), [Fitting Pipeline](Fitting-Pipeline) or [Live Preview](Live-Preview).

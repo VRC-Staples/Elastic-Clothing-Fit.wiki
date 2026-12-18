@@ -1,312 +1,132 @@
-# Fitting Pipeline
+# Trace a bad fit from the jacket to the body
 
-This page walks through every step of `EFIT_OT_fit.execute()` in `operators.py`. This is the core of the add-on — understanding it makes everything else easier.
+> The code examples linked to [`8703a75`](https://github.com/VRC-Staples/Elastic-Clothing-Fit/tree/8703a75f6d1c2428a0319d0dfc844d065dfcd23d) describe that Classic snapshot. See [the nightly guide](Home#curious-about-the-code) for current code paths.
 
-The actual algorithm implementations live in `pipeline.py`. The operator in `operators.py` orchestrates the calls and manages the preview cache. See [Pipeline Module](Pipeline-Module) for function-level documentation of each helper.
+A jacket pulls into the gap between the legs. Its zipper moves even though you chose Preserve Group. These symptoms need different experiments. The first concerns the surface that Blender uses. The second concerns which vertices receive movement.
 
----
+Use a copy of your file for [First Fit](First-Fit). Preview writes to the real clothing mesh. Cancel restores the starting positions, but it cannot restore effects that Replace Previous removed. See `start` and `cancel` <sup>[fit_session.py:64](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L64-L99) · [L315](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L315-L330)</sup>.
+
+This chapter follows the proxy through the Classic fit. If the proxy looks right but the smoothed jacket still clips, [trace the dev solver after preparation](Constrained-Fit#where-the-two-paths-diverge).
 
 ## Why not just shrinkwrap the clothing directly?
 
-The obvious approach to fitting clothing is to add a Shrinkwrap modifier directly to the clothing mesh. The problem is that Shrinkwrap snaps every vertex to the nearest point on the body surface. For clothing with many loops and detail geometry, the result looks fine. But for clothing with a low polygon count — which is common in game-ready assets — you get only a few vertices snapping, leaving flat polygons floating away from the body.
+A vertex is a point on a mesh. A face is a patch between vertices. Blender’s Shrinkwrap moves vertices toward a target surface. The add-on needs the suggested movement even for a fit that uses only half of it.
 
-The proxy approach solves this: create a high-resolution temporary mesh from the clothing, shrinkwrap that high-res mesh (so every tiny region of the clothing gets a displacement vector), then use that dense displacement field to move the original clothing vertices more accurately. Even a low-poly clothing mesh gets a well-interpolated fit.
+`prepare_fit` copies the jacket and its mesh. This temporary copy is the garment proxy. `_prepare_clothing_proxy` can subdivide its faces into smaller patches. The jacket keeps its own vertex numbers and faces. `_efit_shrinkwrap_proxy` records two arrays of positions on the proxy, one before the wrap and one after it <sup>[pipeline.py:31](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L31-L82) · [L85](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L85-L110) · [L182](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L182-L207)</sup>.
 
----
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"actorBkg":"#2d333b","actorBorder":"#6d5dfc","actorTextColor":"#e6edf3","actorLineColor":"#8b949e","signalColor":"#8b949e","signalTextColor":"#e6edf3","background":"#161b22"}}}%%
+sequenceDiagram
+    autonumber
+    participant S as fit_session.start
+    participant P as prepare_fit
+    participant B as Blender
+    S->>P: Jacket, body and settings
+    P->>B: Copy the jacket and prepare the proxy
+    P->>B: Wrap the proxy around the target
+    B-->>P: Proxy positions before and after
+    P->>P: Transfer movement and measure body gaps
+    P->>B: Remove temporary geometry
+    P-->>S: FitPreparation with a PreparedFit
+    S->>B: Write the first calculated jacket positions
+```
+<!-- Sources: elastic_fit/pipeline.py:31-76, elastic_fit/pipeline.py:319-364, elastic_fit/fit_session.py:75-99 -->
 
-## Step 1 - Validation
+Try a flat body at height `z = 0`. One jacket corner starts at `0.02`, another at `0.08`. With Offset zero, the two suggestions are `−0.02` and `−0.08`. With no other effects, a full fit puts both at zero. Half a fit leaves them at `0.01` and `0.04`. If both corners move the same distance, inspect the transfer before you tune the sliders. The uneven panel in the Blender suite isolates this case <sup>[suite_proxy_hull.py:309](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L309-L332) · [deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L278)</sup>.
 
-The operator checks several conditions before the fit can start:
+## What Hull Fit changes
 
-1. **Both meshes selected and different** — clothing and body must each be a valid mesh object, and they cannot be the same object.
-2. **Objects in the active View Layer** — objects in excluded collections are invisible to `bpy.ops` calls and would crash the pipeline.
-3. **No shape keys** — shape keys store per-vertex offsets that would fight with the fit.
-4. **No blocking modifiers** — non-armature, non-EFit modifiers like Subdivision Surface change the displayed mesh but not the base mesh that the add-on writes to.
-5. **At least one valid group in EXCLUSIVE mode** — the `poll()` method greys out the button, and `execute()` double-checks.
+A convex hull is a shell that spans inward curves. Hull Fit changes the target of Shrinkwrap. It does not replace the garment proxy or the body used to measure distance. A jacket on the shell can still be far from the body. `prepare_fit` passes `target` to the wrap and `body` to the transfer <sup>[pipeline.py:59](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L59-L76) · [L319](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L319-L332)</sup>.
+
+The notch test puts a panel across a gap. Its left and right edges start at `x = −0.5` and `x = 0.5`. Both runs move the panel from `y = 2.25` to `y = 2` <sup>[suite_proxy_hull.py:365](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L365-L382)</sup>.
+
+| Target | Where the panel lands | Final width | Source |
+|---|---|---:|---|
+| Body | On the two lips of the notch at `x = ±1` | 2 | Notch test [suite_proxy_hull.py:365](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L365-L382) |
+| Hull | On the bridge across the notch at `x = ±0.5` | 1 | `_build_hull` [pipeline.py:113](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L113-L132) and the same test |
+
+If the hem pulls into the gap, compare these two targets. If the hull hides a waist curve you need, cancel and fit again without it. Keep the other settings fixed. `EFitProperties.use_proxy_hull` describes the tradeoff <sup>[properties.py:371](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L371-L381)</sup>.
+
+If Blender cannot make the body copy, `prepare_fit` catches `_DuplicateUnavailable`, warns and uses the body. A failure inside `_build_hull` stops the fit. The same applies if the jacket copy fails. `_temporary_fit_mesh` registers cleanup as it acquires each resource. `_assert_clean_failure` looks for leftover objects, meshes, modifiers, saved coordinates and a live Preview <sup>[pipeline.py:31](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L31-L76) · [suite_proxy_hull.py:107](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L107-L132) · [L265](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L265-L307)</sup>.
+
+## Which vertices move?
+
+A vertex group gives each member a weight. `_efit_classify_vertices` reads the groups on the jacket, not the selection in Edit Mode. For membership, `0.2` counts just as much as `1.0`. It does not mean a 20% fit <sup>[pipeline.py:135](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L135-L171)</sup>.
+
+| Role | How to get it | Movement before Blender effects | Source |
+|---|---|---|---|
+| Fitted | Leave the fabric outside Preserve Group in full mode. In exclusive mode, include it in Groups to Fit. | Direct fit and any matching group offsets | `_efit_classify_vertices` [pipeline.py:135](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L135-L171) and `evaluate` [deformation.py:271](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L271-L293) |
+| Preserved | In full mode, give the zipper a positive weight in Preserve Group. | No direct fit. Nearby fitted fabric can move it through preserve-follow. | `_apply_follow` [deformation.py:251](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L251-L256) |
+| Frozen | In exclusive mode, leave everything except the cuff outside Groups to Fit. | Neither direct fit nor preserve-follow | `prepare_fit` [pipeline.py:59](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L59-L76) and the exclusive test [suite_fit_pipeline.py:381](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_fit_pipeline.py#L381-L411) |
+
+In full mode, a blank Preserve Group fits the whole jacket. A missing name also fits the whole jacket, with a warning. In Exclusive Vertex Group Mode, the add-on ignores Preserve Group. It uses Influence in Groups to Fit for [extra offset](Math-Reference#offset-fine-tuning), not for direct fit strength <sup>[pipeline.py:50](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L50-L76) · [L135](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L135-L171) · [deformation.py:282](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L282-L293)</sup>.
+
+Here is the exclusive branch inside `_efit_classify_vertices`. `target_vg_indices` holds the group numbers that Blender found by name <sup>[pipeline.py:139](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L139-L155)</sup>.
 
 ```python
-has_sk, blocker_mods = _has_blockers(cloth)
-if has_sk:
-    self.report({'ERROR'}, "Clothing has shape keys. Use 'Clear Blockers'...")
-    return {'CANCELLED'}
+fitted_set = set()
+for v in cloth.data.vertices:
+    for g in v.groups:
+        if g.group in target_vg_indices and g.weight > 0.0:
+            fitted_set.add(v.index)
+            break
 ```
 
----
+**Predict:** The cuff group exists, but every weight is zero. Can Fit Clothing start? Which vertices get a movement row?
 
-## Step 2 - Saving original vertex positions
+**Answer:** The group passes the name test in `EFIT_OT_fit.poll`. The loop adds no vertices. All are frozen. `prepare_fit` passes no preserve-follow targets either. Inspect `fitted_indices` before debugging Shrinkwrap <sup>[operators.py:17](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/operators.py#L17-L30) · [pipeline.py:59](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L59-L76) · [L135](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L135-L155)</sup>.
 
-```python
-all_originals, undo_flat = _efit_save_originals(cloth)
+To isolate zipper movement, set Follow Strength to `0`. To keep frozen points fixed through Apply, set Elastic Iterations to `0` and turn off Laplacian Smooth. These Blender effects act separately. `PreviewSmoothing._create` can invert a Preserve Group, but exclusive mode supplies no such group <sup>[preview_smoothing.py:73](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L73-L117) · [pipeline.py:145](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L145-L155) · [fit_session.py:276](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L276-L298)</sup>.
+
+## How surface transfer works
+
+A displacement is the change in position, `after − before`. `_proxy_displacements` must decide whether the original jacket and proxy still use matching vertex numbers. A loose vertex belongs to no face. Even one fitted loose vertex sends the calculation through the surface search <sup>[pipeline.py:262](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L262-L316)</sup>.
+
+```mermaid
+flowchart TD
+    A{Any fitted vertices and faces?} -->|No| Z[Return zero raw movement]
+    A -->|Yes| B[Validate corner indices]
+    B --> C{Originals match the first proxy points in order?}
+    C -->|Yes| D{Every fitted point on a face?}
+    D -->|Yes| E[Use each point's own displacement]
+    C -->|No| F[Protect preserved corners and search before the wrap]
+    D -->|No| F
+    F --> G{Nearest face found?}
+    G -->|No| H[Leave this row at zero]
+    G -->|Yes| I[Use an exact corner or average corner movements]
+    classDef default fill:#2d333b,stroke:#6d5dfc,color:#e6edf3
+    linkStyle default stroke:#8b949e
+```
+<!-- Sources: elastic_fit/pipeline.py:210-225, elastic_fit/pipeline.py:262-316 -->
+
+The search uses a `BVHTree`, an index for finding nearby faces. `_pin_preserved_proxy_vertices` first resets a corner to its old position if a preserved original is strictly closer than any fitted original. Fitted wins ties. A reset corner still counts in the [weighted average](Math-Reference#exact-matches-and-weighted-averages). Its movement is zero <sup>[pipeline.py:210](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L210-L225) · [L283](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L283-L316)</sup>.
+
+To debug a seam, stop in `_proxy_displacements` before the return. Compare `pre[:len(originals)]` with `originals`. On the direct path, inspect `post[vi] - originals[vi]` for the jacket vertex number `vi`. On the search path, inspect `face_idx` and `movement[row]`. Do not substitute `vi` for `row`. See [how the rows stay aligned](Pipeline-Module#how-the-rows-stay-aligned) <sup>[pipeline.py:273](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/pipeline.py#L273-L316)</sup>.
+
+## What changes during Preview?
+
+| Symptom | First place to look | Source |
+|---|---|---|
+| Fit does not start | `EFIT_OT_fit` requires two distinct meshes in the active View Layer and no live Preview. Review [Fit blockers](Troubleshooting#fit-blockers) before deleting anything. | [operators.py:11](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/operators.py#L11-L82) · [fit_session.py:57](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L57-L73) |
+| The raw suggestion is wrong | Inspect the target, proxy resolution and vertex roles. Change these before a new fit. | `_draw_fit_settings` [panels.py:131](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L131-L143) and `_full_tab` [panels.py:411](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/panels.py#L411-L445) |
+| The suggestion is right, but the result is wrong | Inspect `PreparedFit.evaluate`. Set Smooth Passes to `0` and disable falloff to isolate the movement. Group offsets can survive Fit Amount `0`. | [deformation.py:258](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L258-L303) · [properties.py:448](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/properties.py#L448-L499) |
+| A loose sleeve fits too tightly | Try Pre-Fit falloff. It uses the starting gap rather than the gap after the full wrap. | `proximity_for` [deformation.py:198](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/deformation.py#L198-L203) and `check_falloff_modes` [suite_proximity.py:392](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proximity.py#L392-L429) |
+| The coordinates look right, but the visible shape differs | Compare the mesh with and without [Preview smoothing](Live-Preview#live-smooth-modifiers). Use the controls. Do not rename or delete the effects. | `PreviewSmoothing.resolve` and `stage` [preview_smoothing.py:60](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview_smoothing.py#L60-L117) |
+
+`start` writes the first fit. `_efit_preview_update` reuses the Prepared fit without another wrap. Apply keeps the result and incorporates Preview smoothing. Cancel restores this attempt’s starting positions. Remove Fit restores a matching Saved fit without deleting modifiers <sup>[fit_session.py:83](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L83-L99) · [preview.py:33](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/preview.py#L33-L45) · [fit_session.py:276](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/elastic_fit/fit_session.py#L276-L341)</sup>.
+
+### Run the flat panel and notch cases
+
+From the repository root, run this command with `blender` on your command path. The offline entry loads the checkout in a separate Blender process. It requests generated geometry, not your open file <sup>[_offline_entry.py:15](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/_offline_entry.py#L15-L44) · [suite_proxy_hull.py:74](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L74-L94)</sup>.
+
+```sh
+blender --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python tests/blender_suites/_offline_entry.py -- . suite_proxy_hull.py
 ```
 
-`_efit_save_originals` in `pipeline.py` does a single bulk read using `foreach_get`:
+Read steps 7 and 8 separately. Step 7 compares every coordinate with the flat panel prediction. Step 8 compares the two widths. If only step 8 fails, start with `target` in `prepare_fit`, not the falloff curve <sup>[suite_proxy_hull.py:309](https://github.com/VRC-Staples/Elastic-Clothing-Fit/blob/8703a75f6d1c2428a0319d0dfc844d065dfcd23d/tests/blender_suites/suite_proxy_hull.py#L309-L382)</sup>.
 
-```python
-n   = len(cloth.data.vertices)
-buf = np.empty(n * 3, dtype=np.float64)
-cloth.data.vertices.foreach_get("co", buf)
-return buf.reshape(-1, 3), buf.tolist()
-```
+## Related pages
 
-Two formats are returned:
-
-- `all_originals` — an `np.ndarray` of shape `(N, 3)`. Row `i` is vertex `i`'s position. Used throughout the fitting math.
-- `undo_flat` — a flat `list` of floats `[x0, y0, z0, x1, y1, z1, ...]`. Used for storage in Blender custom properties (which can store lists of floats but not numpy arrays).
-
-Both are saved in two places for redundancy:
-- `cloth["_efit_originals"]` — custom property, survives saving/reopening the `.blend` file.
-- `state._efit_originals[cloth.name]` — Python dict, fast and reliable within the current session.
-
----
-
-## Step 3 - Creating and subdividing the proxy
-
-```python
-proxy, actual_tris, subdiv_levels = _efit_create_proxy(context, cloth, p)
-```
-
-The function duplicates the clothing, strips all modifiers (so the proxy matches rest-pose geometry), and subdivides to reach the target triangle count.
-
-Triangle counting uses a numpy bulk read:
-
-```python
-_lt = np.empty(len(proxy.data.polygons), dtype=np.int32)
-proxy.data.polygons.foreach_get("loop_total", _lt)
-current_tris = int(np.sum(np.maximum(0, _lt - 2)))
-```
-
-A polygon with N vertices produces N − 2 triangles (a triangle → 1, a quad → 2, a pentagon → 3). The `np.maximum(0, ...)` guards against malformed data.
-
-The subdivision level is computed by `_calc_subdivisions`:
-
-```python
-ratio  = target_tris / current_tris
-levels = math.log(ratio) / math.log(4)
-return max(1, round(levels))
-```
-
-See [Math Reference — Subdivision level calculation](Math-Reference#subdivision-level-calculation) for a worked example.
-
-The modifier uses `subdivision_type = 'SIMPLE'` (not Catmull-Clark). Simple subdivision splits each polygon into four without surface smoothing, so proxy vertices stay exactly on the original surface. Catmull-Clark would round corners and corrupt the displacement transfer.
-
----
-
-## Step 4 - Optional hull proxy
-
-When **Hull Fit** is enabled (`p.use_proxy_hull`), a convex hull of the body is built as the shrinkwrap target:
-
-```python
-hull_body = _efit_create_hull_proxy(context, body)
-```
-
-The convex hull fills concave regions — crotch, inner thigh, armpits — so the shrinkwrap step cannot pull clothing vertices into those cavities. This prevents pant legs from being sucked between the body's legs, for example.
-
-The hull is built using `bmesh.ops.convex_hull`. Interior geometry (faces inside the hull) is deleted, leaving a watertight convex mesh. After shrinkwrapping completes, the hull object is removed immediately.
-
----
-
-## Step 5 - Classifying preserved vs fitted vertices
-
-```python
-fitted_indices, preserved_indices, has_preserve, preserve_name = \
-    _efit_classify_vertices(cloth, p, has_preserve, preserve_name)
-```
-
-Three paths exist:
-
-**Full Mesh Fit, no preserve group:** Every vertex is fitted.
-
-**Full Mesh Fit with preserve group:** A single pass over `cloth.data.vertices` classifies each vertex by checking `v.groups` membership against the preserve group's `vg.index`. This avoids the exception-heavy `vg.weight(vi)` approach.
-
-**Exclusive Vertex Group Fit:** Only vertices in the listed exclusive groups are fitted. Everything else is frozen in place with no follow step (`has_preserve = False`). The function builds a set of target VG indices first, then does a single pass over all vertices:
-
-```python
-target_vg_indices = {
-    cloth.vertex_groups[name].index
-    for eg in p.exclusive_groups
-    for name in (_resolve_vg_name(eg.group_name),)
-    if name and cloth.vertex_groups.get(name)
-}
-```
-
-The `for name in (expr,)` pattern is a single-value tuple iteration that binds `name` once per group — a Python 3.6-compatible alternative to the walrus operator.
-
----
-
-## Step 6 - Shrinkwrapping the proxy
-
-```python
-proxy_pre, proxy_post = _efit_shrinkwrap_proxy(
-    context, proxy, hull_body, all_originals,
-    fitted_indices, preserved_indices, has_preserve, p)
-```
-
-Pre- and post-shrinkwrap positions are captured using bulk `foreach_get` into numpy, then wrapped into `mathutils.Vector` lists:
-
-```python
-proxy_pre  = [mathutils.Vector(row) for row in _buf_pre.reshape(-1, 3)]
-# ... shrinkwrap modifier applied ...
-proxy_post = [mathutils.Vector(row) for row in _buf_post.reshape(-1, 3)]
-```
-
-The shrinkwrap uses `NEAREST_SURFACEPOINT` with `OUTSIDE_SURFACE` so vertices snap to the body and push outward by the offset distance.
-
-**Preserve boundary zeroing:** After shrinkwrap, proxy vertices topologically closer to a preserved clothing vertex than a fitted one have their displacement nullified:
-
-```python
-for pi in range(len(proxy_pre)):
-    _, _, d_pres = kd_preserve.find(pos)
-    _, _, d_fit  = kd_fitted.find(pos)
-    if d_pres < d_fit:
-        proxy_post[pi] = proxy_pre[pi].copy()  # zero displacement
-```
-
-This prevents shrinkwrap displacement from bleeding into the preserved region during BVH interpolation.
-
----
-
-## Step 7 - BVH displacement transfer
-
-```python
-cloth_displacements, cloth_body_normals, cloth_body_distances,
-    offset_group_weights, cloth_adj, vg_membership, _proxy_bvh = \
-    _efit_transfer_displacements(cloth, proxy, proxy_pre, proxy_post,
-                                 body, fitted_indices, source_groups)
-```
-
-This is the heart of the proxy approach. A BVH tree is built from the proxy's **pre-shrinkwrap** positions. For each fitted clothing vertex, the nearest proxy face is found and the displacement is computed as an inverse-distance weighted average of that face's vertex displacements.
-
-See [Math Reference — Inverse-distance weighted average](Math-Reference#inverse-distance-weighted-average) for a worked example.
-
-The BVH is built from pre-shrinkwrap positions (not post) because after shrinkwrap, a pants leg might overlap the other leg geometrically. Using pre-shrinkwrap positions ensures the spatial layout matches the original clothing topology.
-
-This step also:
-- Caches the nearest body-surface normal per fitted vertex (for the live offset slider).
-- Computes signed body distances using ray-casting to distinguish inside/outside vertices.
-- Precomputes per-vertex weights for offset influence groups using a VG membership cache.
-- Builds the fitted-only edge adjacency dict using numpy masking.
-
-**Output types:** `cloth_displacements` and `cloth_body_normals` are both `np.ndarray (N_fitted, 3)` float64. Row `i` corresponds to `fitted_indices[i]` (positional indexing — NOT keyed by vertex index). `cloth_body_distances` is a `{vi: float}` dict (keyed by vertex index, used for proximity weight lookup). The preview engine uses these ndarrays directly in vectorised operations: `adjusted = cloth_displacements + cloth_body_normals * offset_delta`.
-
----
-
-## Step 8 - Proximity falloff weights
-
-```python
-if p.use_proximity_falloff:
-    if p.use_proximity_group_tuning and len(p.proximity_groups) > 0:
-        proximity_weights = state._compute_proximity_group_weights(
-            cloth, p.proximity_groups, cloth_body_distances, fitted_indices,
-            vg_membership=vg_membership)
-    else:
-        proximity_weights = state._compute_proximity_weights(
-            cloth_body_distances, fitted_indices,
-            p.proximity_start, p.proximity_end, p.proximity_curve)
-```
-
-Two paths:
-
-**Global falloff:** All fitted vertices use the same Start/End/Curve settings. Vertices closer than Start get weight 1.0 (full pull). Vertices beyond End get weight 0.0 (no pull). The curve function shapes the transition.
-
-**Per-group falloff:** Each proximity group entry has its own Start/End/Curve. Vertices not covered by any group receive weight 1.0. When a vertex belongs to multiple groups, the last group wins (deterministic ordering).
-
-See [Math Reference — Proximity falloff curves](Math-Reference#proximity-falloff-curves) for the curve formulas and worked examples.
-
----
-
-## Step 9 - Adaptive displacement smoothing
-
-```python
-_efit_apply_smoothing(cloth, all_originals, cloth_displacements,
-                      cloth_adj, fitted_indices, p.fit_amount, p,
-                      proximity_weights=proximity_weights)
-```
-
-The smoother detects sharp creases (e.g. crotch, armpits) and blends displacement toward the local average, leaving smooth areas untouched. It runs multiple passes (default 15), each using a gradient-based threshold to decide how much to blend.
-
-The implementation uses numpy double-buffered ping-pong arrays with COO edge indexing for vectorised gradient computation. See [Math Reference — Adaptive displacement smoothing](Math-Reference#adaptive-displacement-smoothing) for the algorithm and a worked example.
-
----
-
-## Step 10 - Applying the smoothed displacement
-
-Vertex positions are written using a vectorised ndarray operation followed by a single `foreach_set` call:
-
-```python
-fi_arr = np.array(fitted_indices, dtype=np.int32)
-
-if proximity_weights is not None:
-    pw_arr = np.fromiter(
-        (proximity_weights[vi] for vi in fitted_indices),
-        dtype=np.float64, count=len(fitted_indices))
-    fitted_pos = all_originals[fi_arr] + smoothed_arr * (fit * pw_arr[:, None])
-else:
-    fitted_pos = all_originals[fi_arr] + smoothed_arr * fit
-
-base_arr = fi_arr * 3
-co_buf[base_arr]     = fitted_pos[:, 0]
-co_buf[base_arr + 1] = fitted_pos[:, 1]
-co_buf[base_arr + 2] = fitted_pos[:, 2]
-cloth.data.vertices.foreach_set("co", co_buf)
-```
-
-`fit` is the **Fit Amount** slider (0.0 to 1.0). `all_originals[fi_arr]` is an `(N_fitted, 3)` ndarray of rest-pose positions; `smoothed_arr` aligns with `fitted_indices` by position (row `i` = `fitted_indices[i]`). The formula always starts from the original position, so dragging sliders back and forth never accumulates drift.
-
----
-
-## Step 11 - Offset fine-tuning
-
-```python
-_efit_apply_offset_tuning(cloth, cloth_body_normals, offset_group_weights,
-                          source_groups, p)
-```
-
-Each offset group entry has an Influence value (0–1000%). The vertex is pushed along its cached body normal by `base_offset * mult_delta * weight`. See [Math Reference — Offset fine-tuning](Math-Reference#offset-fine-tuning) for the formula and worked examples.
-
----
-
-## Step 12 - Preserve group follow
-
-```python
-_efit_apply_preserve_follow(cloth, all_originals, fitted_indices,
-                            preserved_indices, pre_offset_positions, p)
-```
-
-Preserved vertices are moved to gently follow nearby fitted areas. A KDTree of fitted vertices in rest-pose space finds the K nearest fitted neighbors. Their displacements are averaged with inverse-distance weighting. See [Math Reference — Preserve group follow](Math-Reference#preserve-group-follow) for a worked example.
-
-The KDTree uses rest-pose positions so it can be built once and cached — the spatial relationship between vertices doesn't change as they deform.
-
-The follow step reads from `pre_offset_positions` (positions before offset fine-tuning), so offset adjustments on fitted areas don't indirectly push preserved vertices.
-
----
-
-## Step 13 - Populating the cache
-
-After the fit completes, all computed data is stored in `state._efit_cache`. The proxy mesh has already been deleted — everything needed for the preview engine is held in Python memory.
-
-The cache population uses a full dict-replace pattern. KDTree entries built earlier in the pipeline must be preserved across the replace:
-
-```python
-_kd_preserve = state._efit_cache.get('kd_preserve')
-_kd_fitted   = state._efit_cache.get('kd_fitted')
-_fitted_set  = state._efit_cache.get('fitted_set', set(fitted_indices))
-
-state._efit_cache = { ... new dict ... }
-
-if _kd_preserve is not None:
-    state._efit_cache['kd_preserve'] = _kd_preserve
-```
-
-Any future cache key written inside a pipeline function must be added to this preserve/restore block, or it will be lost.
-
----
-
-## Cleanup path (Replace Previous)
-
-If `p.cleanup` is `True` (the **Replace Previous** checkbox), before the fit runs, the operator:
-
-1. Removes existing `EFit_` modifiers from the clothing.
-2. Deletes the stored originals without restoring vertex positions.
-3. Removes any orphaned `EFit_Proxy` or `EFit_HullProxy` objects.
-
-The key detail: this does NOT restore vertex positions. Re-fitting starts from the current (already-fitted) positions, which can give a tighter result in difficult areas.
+- [Pipeline Module](Pipeline-Module): trace the movement of one vertex through NumPy.
+- [Math Reference](Math-Reference): calculate the position that a slider change produces.
+- [Live Preview](Live-Preview): find out which changes survive Apply, Cancel and Remove Fit.
